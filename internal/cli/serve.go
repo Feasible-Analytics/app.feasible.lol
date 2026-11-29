@@ -118,6 +118,13 @@ func runServe(e *env, args []string) int {
 		return ExitError
 	}
 
+	// A self-hosted install with no address of its own sends from a guess, and
+	// a relay that rejects the guess does so with nothing in our log to explain
+	// it. One line at startup names the variable that fixes it.
+	if warning := e.cfg.App.MailFromWarning; warning != "" {
+		e.log.Warn(warning)
+	}
+
 	// The commercial half: taking money, counting billable volume, and the clock
 	// that eventually deletes an account that stops paying. It is built before
 	// the two front ends because both of them ask its access gate whether an

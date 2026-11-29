@@ -392,6 +392,112 @@ func TestSelfHostedModeIgnoresStripeConfiguration(t *testing.T) {
 	}
 }
 
+// loadMailFrom loads the configuration with the three variables that decide
+// the From address set as given, an empty value meaning unset, and returns
+// what the mailer will send from and the startup warning.
+func loadMailFrom(t *testing.T, hosted, explicit, operator string) (string, string) {
+	t.Helper()
+	t.Setenv("FEASIBLE_APP_HOSTED", hosted)
+	t.Setenv("FEASIBLE_APP_MAIL_FROM", explicit)
+	t.Setenv("FEASIBLE_OPERATOR_EMAIL", operator)
+	t.Setenv("FEASIBLE_APP_BASE_URL", "https://stats.example.test")
+
+	loader, err := NewLoader("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadFrom(loader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return cfg.App.MailFrom, cfg.App.MailFromWarning
+}
+
+// TestHostedMailFromIsUnchanged keeps the hosted service sending as itself,
+// both with no From set and with the explicit one production's environment
+// carries.
+func TestHostedMailFromIsUnchanged(t *testing.T) {
+	from, warning := loadMailFrom(t, "true", "", "")
+	if from != DefaultAppMailFrom || warning != "" {
+		t.Fatalf("hosted default From = %q, warning %q; want %q and none", from, warning, DefaultAppMailFrom)
+	}
+
+	t.Setenv("FEASIBLE_ENV", EnvProduction)
+	t.Setenv("FEASIBLE_INGEST_SALT", "a-production-salt-nobody-else-knows")
+	from, warning = loadMailFrom(t, "true", "feasible.lol <hello@feasible.lol>", "")
+	if from != "feasible.lol <hello@feasible.lol>" || warning != "" {
+		t.Fatalf("hosted production From = %q, warning %q", from, warning)
+	}
+}
+
+// TestSelfHostedMailFromDefaultsToTheOperator makes a self-hoster who sets no
+// From send as their operator address. Sending as our domain would fail their
+// SPF and DKIM checks.
+func TestSelfHostedMailFromDefaultsToTheOperator(t *testing.T) {
+	from, warning := loadMailFrom(t, "false", "", "support@example.test")
+	if from != "Feasible <support@example.test>" || warning != "" {
+		t.Fatalf("self-hosted From = %q, warning %q; want the operator's address and no warning", from, warning)
+	}
+
+	// An operator address that already names someone is not wrapped twice.
+	from, _ = loadMailFrom(t, "false", "", "Acme Support <support@example.test>")
+	if from != "Acme Support <support@example.test>" {
+		t.Fatalf("named operator From = %q", from)
+	}
+
+	// Production requires the operator address, so this is the shape every
+	// real self-hosted install has.
+	t.Setenv("FEASIBLE_ENV", EnvProduction)
+	t.Setenv("FEASIBLE_INGEST_SALT", "a-production-salt-nobody-else-knows")
+	from, warning = loadMailFrom(t, "false", "", "support@example.test")
+	if from != "Feasible <support@example.test>" || warning != "" {
+		t.Fatalf("self-hosted production From = %q, warning %q", from, warning)
+	}
+}
+
+// TestSelfHostedExplicitMailFromWins lets an operator whose relay sends as a
+// different address than the one people write to say so.
+func TestSelfHostedExplicitMailFromWins(t *testing.T) {
+	from, warning := loadMailFrom(t, "false", "Stats <stats@example.test>", "support@example.test")
+	if from != "Stats <stats@example.test>" || warning != "" {
+		t.Fatalf("explicit From = %q, warning %q", from, warning)
+	}
+
+	from, _ = loadMailFrom(t, "false", "  stats@example.test  ", "")
+	if from != "stats@example.test" {
+		t.Fatalf("explicit From with no operator = %q, want it trimmed and used", from)
+	}
+}
+
+// TestSelfHostedMailFromWithNeitherWarns covers a development install with no
+// address at all. Development lends the operator our sales address for the
+// support link, and that must not leak into the From, so the From comes from
+// the base URL's host and a warning names the variable to set.
+func TestSelfHostedMailFromWithNeitherWarns(t *testing.T) {
+	from, warning := loadMailFrom(t, "false", "", "")
+	if from != "Feasible <feasible@stats.example.test>" {
+		t.Fatalf("fallback From = %q, want a mailbox on the base URL's host", from)
+	}
+	if strings.Contains(from, "feasible.lol") {
+		t.Fatalf("fallback From %q uses our domain", from)
+	}
+	for _, want := range []string{"FEASIBLE_APP_MAIL_FROM", "FEASIBLE_OPERATOR_EMAIL", from} {
+		if !strings.Contains(warning, want) {
+			t.Fatalf("warning %q does not mention %q", warning, want)
+		}
+	}
+}
+
+// TestResolveMailFromWithNoUsableHost keeps the fallback a well-formed address
+// when the base URL gives it nothing to work with.
+func TestResolveMailFromWithNoUsableHost(t *testing.T) {
+	from, warning := resolveMailFrom(false, "", "", "not a url")
+	if from != "Feasible <feasible@localhost>" || warning == "" {
+		t.Fatalf("From = %q, warning %q", from, warning)
+	}
+}
+
 // FuzzBoolFailsClosed proves no malformed spelling is silently converted to a
 // fallback. Only values accepted by strconv.ParseBool may load successfully.
 func FuzzBoolFailsClosed(f *testing.F) {
