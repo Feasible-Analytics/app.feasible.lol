@@ -117,7 +117,8 @@ A few things worth knowing:
   invitation from inside the app.
 - **Email.** The default `log` transport writes messages to `tmp/mail/` and sends nothing. Set
   `FEASIBLE_APP_MAIL_TRANSPORT=smtp` and `FEASIBLE_SMTP_HOST` so password resets and reports
-  actually arrive.
+  actually arrive. Mail goes out from `FEASIBLE_OPERATOR_EMAIL`. If your relay sends as a different
+  address, set `FEASIBLE_APP_MAIL_FROM` to it.
 - **Locations.** Drop the free DB-IP Lite country or city `.mmdb` file into `data/geoip/`. Without
   one, locations show as unknown and everything else works.
 - **Google.** Sign-in with Google, the GA4 import and Search Console terms share one OAuth client:

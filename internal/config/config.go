@@ -44,9 +44,22 @@ const (
 	DefaultAppBaseURL       = "http://localhost:19300"
 	DefaultAppTransport     = TransportDirect
 	DefaultAppMailTransport = MailTransportLog
-	DefaultAppMailFrom      = "feasible.lol <hello@feasible.lol>"
-	DefaultAppSalesEmail    = "sales@feasible.lol"
-	DefaultSMTPPort         = 587
+
+	// DefaultAppMailFrom is the hosted service's own sender. A self-hosted
+	// install never falls back to it: mail From a domain the operator does not
+	// own fails their SPF and DKIM checks and lands in spam or bounces.
+	DefaultAppMailFrom = "feasible.lol <hello@feasible.lol>"
+
+	// SelfHostedMailFromName is the display name a self-hosted install puts in
+	// front of the address it sends from when FEASIBLE_APP_MAIL_FROM is unset.
+	SelfHostedMailFromName = "Feasible"
+
+	// SelfHostedMailFromUser is the mailbox on the base URL's host that a
+	// self-hosted install sends from when it has no address of its own.
+	SelfHostedMailFromUser = "feasible"
+
+	DefaultAppSalesEmail = "sales@feasible.lol"
+	DefaultSMTPPort      = 587
 
 	// DefaultSESRegion is where feasible.lol's own sending domain is verified.
 	// A region has no safe empty value — it becomes part of the endpoint host —
@@ -197,6 +210,11 @@ type App struct {
 	// common reason a self-hoster's mail stops arriving with nothing in our
 	// logs to explain it.
 	MailFrom string
+
+	// MailFromWarning is set when a self-hosted install has neither
+	// FEASIBLE_APP_MAIL_FROM nor FEASIBLE_OPERATOR_EMAIL, so MailFrom is a guess
+	// built from the base URL. serve logs it once at startup.
+	MailFromWarning string
 
 	// SalesEmail is where the volume ladder points a growing customer. It is
 	// configurable because a self-hoster's "talk to us" address is not ours.
@@ -773,7 +791,6 @@ func LoadFrom(l *Loader) (*Config, error) {
 			MailTransport:     strings.ToLower(l.String("FEASIBLE_APP_MAIL_TRANSPORT", DefaultAppMailTransport)),
 			Hosted:            hosted,
 			ShardID:           shardID,
-			MailFrom:          l.String("FEASIBLE_APP_MAIL_FROM", DefaultAppMailFrom),
 			SalesEmail:        l.String("FEASIBLE_APP_SALES_EMAIL", DefaultAppSalesEmail),
 			ScriptBaseURL:     strings.TrimRight(strings.TrimSpace(l.String("FEASIBLE_APP_SCRIPT_BASE_URL", "")), "/"),
 			SlackWebhookURL:   strings.TrimSpace(l.String("FEASIBLE_SLACK_WEBHOOK_URL", "")),
@@ -836,6 +853,17 @@ func LoadFrom(l *Loader) (*Config, error) {
 		return nil, err
 	}
 	cfg.Ingest.Shards = shards
+
+	// This reads the operator address before the development fallback below
+	// lends it the sales address, which is ours and must never become a
+	// self-hoster's From.
+	cfg.App.MailFrom, cfg.App.MailFromWarning = resolveMailFrom(
+		cfg.App.Hosted,
+		strings.TrimSpace(l.String("FEASIBLE_APP_MAIL_FROM", "")),
+		cfg.App.OperatorEmail,
+		cfg.App.BaseURL,
+	)
+
 	if !cfg.App.Hosted && cfg.Shared.Env == EnvDevelopment && cfg.App.OperatorEmail == "" {
 		cfg.App.OperatorEmail = cfg.App.SalesEmail
 	}
@@ -845,6 +873,45 @@ func LoadFrom(l *Loader) (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// resolveMailFrom picks the From address on every message the product sends,
+// and returns a warning for the log when that address is only a guess.
+//
+// An explicit FEASIBLE_APP_MAIL_FROM always wins. Without one, the hosted
+// service sends as itself, and a self-hosted install sends as its operator,
+// because the operator's own domain is the one their mail server can vouch
+// for. With no operator address either, it sends from a mailbox on the base
+// URL's host, the one domain the install is known to answer on, and says which
+// variable to set.
+func resolveMailFrom(hosted bool, explicit, operator, baseURL string) (string, string) {
+	if explicit != "" {
+		return explicit, ""
+	}
+
+	if hosted {
+		return DefaultAppMailFrom, ""
+	}
+
+	// An operator address that already carries a display name is used as it
+	// is. A bare one gets the product's name so the inbox shows who wrote.
+	if operator != "" {
+		if strings.ContainsAny(operator, "<>") {
+			return operator, ""
+		}
+
+		return SelfHostedMailFromName + " <" + operator + ">", ""
+	}
+
+	host := "localhost"
+	if parsed, err := url.Parse(baseURL); err == nil && parsed.Hostname() != "" {
+		host = parsed.Hostname()
+	}
+	from := SelfHostedMailFromName + " <" + SelfHostedMailFromUser + "@" + host + ">"
+
+	return from, fmt.Sprintf(
+		"mail is sent from %s because FEASIBLE_APP_MAIL_FROM and FEASIBLE_OPERATOR_EMAIL are both unset; "+
+			"set FEASIBLE_APP_MAIL_FROM to an address your mail server is allowed to send as", from)
 }
 
 // parseShards validates the complete, ordered JSON array of app-shard URLs.
