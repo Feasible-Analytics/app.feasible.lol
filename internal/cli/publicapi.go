@@ -106,9 +106,14 @@ func buildPublic(e *env, control *sql.DB, cache *sites.Cache, manager *accounts.
 	worker.Notifier = &loggingNotifier{log: e.log}
 
 	return &publicStack{
-		API:      api,
-		MCP:      server,
-		Handler:  &mcp.Handler{Server: server, Authenticate: oauth.Authenticate, ResourceMetadataURL: e.cfg.App.BaseURL + mcp.PathProtectedResourceMetadata},
+		API: api,
+		MCP: server,
+		Handler: &mcp.Handler{
+			Server:              server,
+			Authenticate:        oauth.Authenticate,
+			ResourceMetadataURL: e.cfg.App.BaseURL + mcp.PathProtectedResourceMetadata,
+			Address:             e.cfg.App.BaseURL + mcp.Path,
+		},
 		OAuth:    oauth,
 		Webhooks: hooks,
 		Worker:   worker,

@@ -116,6 +116,7 @@ func newHTTPFixture(t *testing.T) *httpFixture {
 		Server:              f.Server,
 		Authenticate:        oauth.Authenticate,
 		ResourceMetadataURL: "http://replaced" + PathProtectedResourceMetadata,
+		Address:             "https://stats.example.test" + Path,
 	})
 
 	oauth.Routes(mux)
@@ -440,6 +441,151 @@ func TestHTTPRefusesTheServerStream(t *testing.T) {
 
 	if response.Header.Get("Allow") == "" {
 		t.Error("a 405 must say what is allowed instead")
+	}
+}
+
+// getEndpoint sends a GET with the given Accept lines and returns the response
+// with its body. No lines means no Accept header at all.
+func (h *httpFixture) getEndpoint(t *testing.T, accept ...string) (*http.Response, string) {
+	t.Helper()
+
+	request, err := http.NewRequest(http.MethodGet, h.Server.URL+Path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range accept {
+		request.Header.Add("Accept", line)
+	}
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeResponse(t, response)
+
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return response, string(raw)
+}
+
+// TestABrowserGetsAPage checks that a person who opens the endpoint reads what
+// it is for, with this install's own address and nothing loaded from elsewhere.
+func TestABrowserGetsAPage(t *testing.T) {
+	h := newHTTPFixture(t)
+
+	for _, accept := range []string{
+		"text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+		"text/html",
+		"application/xml;q=0.9, Text/HTML;q=0.8",
+	} {
+		t.Run(accept, func(t *testing.T) {
+			response, body := h.getEndpoint(t, accept)
+
+			if response.StatusCode != http.StatusOK {
+				t.Errorf("status = %d, want 200", response.StatusCode)
+			}
+
+			for name, want := range map[string]string{
+				"Content-Type":  "text/html; charset=utf-8",
+				"Vary":          "Accept",
+				"Cache-Control": "no-store",
+			} {
+				if got := response.Header.Get(name); got != want {
+					t.Errorf("%s = %q, want %q", name, got, want)
+				}
+			}
+
+			for _, want := range []string{
+				"<code>https://stats.example.test/mcp</code>",
+				`href="https://feasible.lol/docs/mcp/"`,
+				`href="https://feasible.lol/"`,
+			} {
+				if !strings.Contains(body, want) {
+					t.Errorf("the page does not contain %q", want)
+				}
+			}
+
+			for _, unwanted := range []string{"app.feasible.lol", "<script", "<link", "<img", `src="`, "url(\"http"} {
+				if strings.Contains(body, unwanted) {
+					t.Errorf("the page contains %q", unwanted)
+				}
+			}
+		})
+	}
+}
+
+// TestEveryOtherGetIsRefused checks that only a browser gets the page. An MCP
+// client must get the 405 and its JSON, whatever else it says it accepts.
+func TestEveryOtherGetIsRefused(t *testing.T) {
+	h := newHTTPFixture(t)
+
+	cases := map[string][]string{
+		"event stream":             {"text/event-stream"},
+		"json and event stream":    {"application/json, text/event-stream"},
+		"anything":                 {"*/*"},
+		"any text":                 {"text/*"},
+		"no accept":                nil,
+		"both, html first":         {"text/html, text/event-stream"},
+		"both, stream first":       {"text/event-stream, text/html"},
+		"both, stream less wanted": {"text/html, text/event-stream;q=0.1"},
+		"both, on two lines":       {"text/html", "text/event-stream"},
+		"html refused":             {"text/html;q=0, */*"},
+	}
+
+	for name, accept := range cases {
+		t.Run(name, func(t *testing.T) {
+			response, body := h.getEndpoint(t, accept...)
+
+			if response.StatusCode != http.StatusMethodNotAllowed {
+				t.Errorf("status = %d, want 405", response.StatusCode)
+			}
+
+			for header, want := range map[string]string{
+				"Allow":         "POST, DELETE",
+				"Content-Type":  "application/json",
+				"Vary":          "",
+				"Cache-Control": "",
+			} {
+				if got := response.Header.Get(header); got != want {
+					t.Errorf("%s = %q, want %q", header, got, want)
+				}
+			}
+
+			want := `{"error":"this server does not open a server-to-client stream; POST your JSON-RPC messages instead"}` + "\n"
+			if body != want {
+				t.Errorf("body = %q, want %q", body, want)
+			}
+		})
+	}
+}
+
+// TestAPostFromABrowserIsStillChallenged checks that the page never stands in
+// for the sign-in challenge. A POST without a token gets the 401 whatever its
+// Accept header says.
+func TestAPostFromABrowserIsStillChallenged(t *testing.T) {
+	h := newHTTPFixture(t)
+
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+	} {
+		request, err := http.NewRequest(http.MethodPost, h.Server.URL+Path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Accept", "text/html")
+
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeResponse(t, response)
+
+		wantChallenge(t, response.StatusCode, response.Header.Get("WWW-Authenticate"))
 	}
 }
 
