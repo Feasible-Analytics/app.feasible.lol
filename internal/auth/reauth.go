@@ -67,12 +67,32 @@ func reauthMode(user *User) string {
 // reauthenticate checks the proof a settings form carries, and reports the
 // catalogue id of the message to show when it does not hold up.
 //
-// The password field is read under either of the two names the forms use, so
-// the change-password form can keep calling it the current password. A
-// successful email confirmation clears its cookie, which is what makes the
-// code single-use.
+// Every attempt is counted against the account before any proof is checked,
+// whichever proof it is and whichever form sent it, so the forms share one
+// budget and a stolen session cannot guess faster by moving between them. The
+// password field is read under either of the two names the forms use, so the
+// change-password form can keep calling it the current password. A successful
+// email confirmation clears its cookie, which is what makes the code
+// single-use.
 func (h *Handler) reauthenticate(w http.ResponseWriter, r *http.Request, user *User) (bool, string) {
-	switch reauthMode(user) {
+	mode := reauthMode(user)
+
+	// A password gets the sign-in form's limit, ten in fifteen minutes: it is
+	// the same secret, so a session must not be a faster way to guess it than
+	// the sign-in form, and ten tries is room for any run of typos. The codes
+	// get the two-factor limit, because a six-digit code needs a tighter one.
+	attempts, window := TwoFactorAttempts, TwoFactorWindow
+	if mode == reauthPassword {
+		attempts, window = LoginAttempts, LoginWindow
+	}
+
+	if !h.Limiter.Allow(SubjectKey(strconv.FormatInt(user.ID, 10), "reauth"), attempts, window) {
+		h.Log.Warn("re-authentication limit reached", "user", user.ID, "mode", mode)
+
+		return false, "auth.error.too_many_attempts"
+	}
+
+	switch mode {
 	case reauthPassword:
 		password := r.PostFormValue("current_password")
 		if password == "" {
@@ -86,10 +106,6 @@ func (h *Handler) reauthenticate(w http.ResponseWriter, r *http.Request, user *U
 		return true, ""
 
 	case reauthTOTP:
-		if !h.Limiter.Allow(SubjectKey(strconv.FormatInt(user.ID, 10), "reauth"), TwoFactorAttempts, TwoFactorWindow) {
-			return false, "auth.error.too_many_attempts"
-		}
-
 		valid, err := h.Store.VerifyTOTP(r.Context(), h.Sealer, user, r.PostFormValue("code"))
 		if err != nil || !valid {
 			return false, "auth.error.totp_code"
@@ -98,10 +114,6 @@ func (h *Handler) reauthenticate(w http.ResponseWriter, r *http.Request, user *U
 		return true, ""
 
 	default:
-		if !h.Limiter.Allow(SubjectKey(strconv.FormatInt(user.ID, 10), "reauth"), TwoFactorAttempts, TwoFactorWindow) {
-			return false, "auth.error.too_many_attempts"
-		}
-
 		if !h.checkConfirmation(r, user.ID, r.PostFormValue("code")) {
 			return false, "auth.error.confirm_code"
 		}
