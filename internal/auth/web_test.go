@@ -19,6 +19,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2631,6 +2632,121 @@ func TestGoogleOnlyAccountMustProveItselfToDisableTwoFactor(t *testing.T) {
 	}
 	if reloaded.TwoFactorEnabled() {
 		t.Fatal("two-factor survived a disable that carried a valid code")
+	}
+}
+
+// TestReauthPasswordIsLimited covers the password a settings change asks for.
+//
+// A signed-in browser can post the current password as often as it likes, so
+// without a limit a stolen session is a password oracle. The budget belongs to
+// the account and is shared by every form that asks, and once it is spent even
+// the right password is refused until the window passes.
+func TestReauthPasswordIsLimited(t *testing.T) {
+	app := newTestApp(t)
+	c := registerAndVerify(t, app)
+	ctx := context.Background()
+
+	// The server reads the limiter's clock on its own goroutine while the test
+	// moves it, so the offset is atomic.
+	base := time.Now()
+	var elapsed atomic.Int64
+	app.Limiter.SetClock(func() time.Time { return base.Add(time.Duration(elapsed.Load())) })
+
+	user, err := app.store.UserByEmail(ctx, "person@example.com")
+	if err != nil {
+		t.Fatalf("read user: %v", err)
+	}
+
+	wrong := i18n.T("en", "auth.error.password")
+	limited := i18n.T("en", "auth.error.too_many_attempts")
+
+	// post submits a guarded form and returns its status and page.
+	post := func(path string, form url.Values) (int, string) {
+		t.Helper()
+
+		resp := c.post(path, form)
+		defer closeResponseBody(t, resp)
+
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+
+		return resp.StatusCode, string(body)
+	}
+
+	// changePassword posts the change-password form.
+	changePassword := func(current, next string) (int, string) {
+		t.Helper()
+
+		return post("/settings/password", url.Values{"current_password": {current}, "new_password": {next}})
+	}
+
+	// passwordIs reports whether the stored hash accepts a password.
+	passwordIs := func(password string) bool {
+		t.Helper()
+
+		reloaded, err := app.store.UserByID(ctx, user.ID)
+		if err != nil {
+			t.Fatalf("reload user: %v", err)
+		}
+
+		return CheckPassword(reloaded.PasswordHash, password)
+	}
+
+	// Inside the limit, a typo costs nothing and the right password still works.
+	if status, body := changePassword("a long enough pasword", "a second long password"); status != http.StatusUnauthorized || !strings.Contains(body, wrong) {
+		t.Fatalf("a typo answered %d without the wrong-password message", status)
+	}
+	if status, _ := changePassword("a long enough password", "a second long password"); status != http.StatusFound {
+		t.Fatalf("the right password inside the limit answered %d, want %d", status, http.StatusFound)
+	}
+	if !passwordIs("a second long password") {
+		t.Fatal("the right password inside the limit did not change the password")
+	}
+
+	// A fresh window, then every guess it allows.
+	elapsed.Store(int64(LoginWindow))
+
+	for i := 0; i < LoginAttempts; i++ {
+		status, body := changePassword(fmt.Sprintf("guess number %d", i), "an attacker's password")
+		if status != http.StatusUnauthorized || !strings.Contains(body, wrong) {
+			t.Fatalf("guess %d answered %d without the wrong-password message", i+1, status)
+		}
+	}
+
+	// One past the limit is refused before the password is even checked.
+	status, body := changePassword("one guess too many", "an attacker's password")
+	if !strings.Contains(body, limited) || strings.Contains(body, wrong) {
+		t.Fatalf("guess %d answered %d without the too-many-attempts message", LoginAttempts+1, status)
+	}
+
+	// The right password is refused too, or the limit would only hide which
+	// guess was right.
+	if _, body := changePassword("a second long password", "an attacker's password"); !strings.Contains(body, limited) {
+		t.Fatal("the right password past the limit was not refused")
+	}
+	if !passwordIs("a second long password") {
+		t.Fatal("the password changed past the limit")
+	}
+
+	// Deleting the account spends the same budget, so moving to another form
+	// buys nothing.
+	if _, body := post("/settings/delete", url.Values{"confirm": {"DELETE"}, "password": {"a second long password"}}); !strings.Contains(body, limited) {
+		t.Fatal("account deletion past the limit was not refused")
+	}
+	if _, err := app.store.UserByID(ctx, user.ID); err != nil {
+		t.Fatalf("the account went past the limit: %v", err)
+	}
+
+	// Once the window passes, the owner gets back in with the right password.
+	elapsed.Store(int64(2 * LoginWindow))
+
+	if status, _ := changePassword("a second long password", "a third long password"); status != http.StatusFound {
+		t.Fatalf("the right password after the window answered %d, want %d", status, http.StatusFound)
+	}
+	if !passwordIs("a third long password") {
+		t.Fatal("the right password after the window did not change the password")
 	}
 }
 
