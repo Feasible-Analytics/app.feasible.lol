@@ -82,6 +82,12 @@ type ReportRow struct {
 	RevenuePerVisit int64  `json:"revenue_per_visitor"`
 	Currency        string `json:"currency,omitempty"`
 
+	// UnconvertedRevenue is money this goal carried in a currency with no
+	// stored exchange rate into Currency. Revenue leaves it out, so it is
+	// listed here in its own currency and the row never shows a smaller total
+	// without saying why.
+	UnconvertedRevenue []query.UnconvertedRevenue `json:"unconverted_revenue,omitempty"`
+
 	// From is the instant this goal's counting actually started, which is the
 	// later of the report range and the goal's creation. It is returned rather
 	// than implied because a goal created halfway through the period reports a
@@ -271,6 +277,7 @@ func countGoal(ctx context.Context, engine *query.Engine, req ReportRequest, goa
 		row.Revenue = int64(values[2])
 		row.AverageRevenue = int64(values[3])
 		row.Currency = reportCurrency(req, goal)
+		row.UnconvertedRevenue = result.Meta.UnconvertedRevenue
 	}
 
 	return nil

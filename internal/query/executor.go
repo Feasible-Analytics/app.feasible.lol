@@ -49,6 +49,10 @@ type executor struct {
 	rates       map[string]float64
 	currency    string
 
+	// unconverted is the revenue no stored rate covered, per currency, summed
+	// over every segment so the warning describes the whole range.
+	unconverted map[string]*UnconvertedRevenue
+
 	// comparison marks the executor that answers the earlier period. It never
 	// paginates: its rows are looked up by key, not read off a page.
 	comparison bool
@@ -583,6 +587,8 @@ func (x *executor) execute(ctx context.Context, restrict map[int][]any) (*groupS
 			}
 		}
 	}
+
+	x.warnUnconverted()
 
 	// The last summarised day and today are two reads of the same visitors and
 	// the same visits, so anything present on both sides of the boundary has

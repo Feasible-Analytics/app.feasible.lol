@@ -664,6 +664,18 @@ func TestQueryStatsSaysWhatANamedCurrencyLeftOut(t *testing.T) {
 	if !strings.Contains(text, "GBP") || !strings.Contains(text, "USD") {
 		t.Errorf("the answer must say which currencies it could not convert: %q", text)
 	}
+
+	// The note gives the amounts, so a model can repeat what was left out
+	// rather than only that something was.
+	for _, want := range []string{"10.00 GBP", "50.00 USD"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the answer does not give the amount left out (%s): %q", want, text)
+		}
+	}
+
+	if len(result.Meta.UnconvertedRevenue) != 2 {
+		t.Errorf("the structured answer lists %+v as left out, want GBP and USD", result.Meta.UnconvertedRevenue)
+	}
 }
 
 // TestComparePeriodsTotalsMixedCurrenciesOnceOneIsNamed checks the comparison

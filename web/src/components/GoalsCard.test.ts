@@ -15,7 +15,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { FunnelReport, FunnelReportStep, Goal, JourneyAnchor } from "../api/types";
 import { SPECIAL_GOALS } from "../lib/specialgoals";
 import { PanelFrame } from "./atoms";
-import { FunnelChart, anchorKey, behaviorCaveat, behaviorEnabled, blockHeight, filterAnchors, goalFilter, goalsFooter, goalsPrompt, hiddenGoalsNote } from "./GoalsCard";
+import { FunnelChart, anchorKey, behaviorCaveat, behaviorEnabled, blockHeight, filterAnchors, goalFilter, goalsFooter, goalsPrompt, hiddenGoalsNote, unconvertedNote } from "./GoalsCard";
 
 // The catalogue is read once from the page, so it is stubbed before any test
 // asks for a string. It is the real English file rather than a hand-written
@@ -444,4 +444,28 @@ test("the funnel header names the step count and the matching mode", () => {
 	// A funnel nobody entered has no steps to describe.
 	const nothing = funnelMarkup([]);
 	assert.ok(!nothing.includes("0-step funnel"), nothing);
+});
+
+test("revenue no rate converts is named beside the total, in its own currency", () => {
+	const goal = configuredGoal({ is_revenue: true, currency: "USD" });
+
+	assert.equal(unconvertedNote({ goal, currency: "USD" }), "", "a goal whose money all converted adds no line");
+	assert.equal(unconvertedNote({ goal, currency: "USD", unconverted_revenue: [] }), "");
+
+	assert.equal(
+		unconvertedNote({ goal, currency: "USD", unconverted_revenue: [{ currency: "EUR", events: 2, revenue: 5000 }] }),
+		"€50.00 not counted: no exchange rate into USD",
+	);
+
+	assert.equal(
+		unconvertedNote({
+			goal,
+			currency: "USD",
+			unconverted_revenue: [
+				{ currency: "EUR", events: 2, revenue: 5000 },
+				{ currency: "GBP", events: 1, revenue: 1200 },
+			],
+		}),
+		"€50.00 and £12.00 not counted: no exchange rate into USD",
+	);
 });

@@ -10,6 +10,7 @@ package query
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -94,8 +95,68 @@ func TestRevenueInAnUnknownCurrencyIsReportedRatherThanDropped(t *testing.T) {
 		t.Fatalf("revenue with no usable rate must warn, got %+v", warning)
 	}
 
-	if !strings.Contains(warning.Warning, "2 events") {
-		t.Errorf("the warning must say how much was left out, got %q", warning.Warning)
+	for _, want := range []string{"2 events", "20.00 EUR", "50.00 USD", "into GBP"} {
+		if !strings.Contains(warning.Warning, want) {
+			t.Errorf("the warning must say how much was left out (%s), got %q", want, warning.Warning)
+		}
+	}
+
+	// The amounts are in the response as well as in the sentence, each in its
+	// own currency, so a client can show them without parsing English.
+	want := []UnconvertedRevenue{
+		{Currency: "EUR", Events: 1, Revenue: 2000},
+		{Currency: "USD", Events: 1, Revenue: 5000},
+	}
+	if !reflect.DeepEqual(result.Meta.UnconvertedRevenue, want) {
+		t.Errorf("unconverted revenue = %+v, want %+v", result.Meta.UnconvertedRevenue, want)
+	}
+}
+
+// TestUnconvertedRevenueIsCountedOverTheWholeQuery checks a breakdown. The
+// rows each total what they can, and what no rate covered is listed once for
+// the query rather than once per row.
+func TestUnconvertedRevenueIsCountedOverTheWholeQuery(t *testing.T) {
+	engine, account := newEngineWithAccount(t)
+
+	writePurchases(t, account)
+
+	q := baseQuery("total_revenue")
+	q.Dimensions = []string{"visit:source"}
+	q.Filters = []Filter{purchaseFilter}
+	q.Currency = "USD"
+
+	result := run(t, engine, q)
+
+	want := []UnconvertedRevenue{{Currency: "EUR", Events: 1, Revenue: 2000}}
+	if !reflect.DeepEqual(result.Meta.UnconvertedRevenue, want) {
+		t.Errorf("unconverted revenue = %+v, want %+v", result.Meta.UnconvertedRevenue, want)
+	}
+
+	if warning := result.Meta.MetricWarnings["total_revenue"]; warning.Code != WarnMissingRate {
+		t.Errorf("the breakdown must carry the missing-rate warning, got %+v", warning)
+	}
+}
+
+// TestConvertedRevenueListsNothingLeftOut checks the common cases stay quiet:
+// one currency, or two with a stored rate, carry no warning and no list.
+func TestConvertedRevenueListsNothingLeftOut(t *testing.T) {
+	engine, account := newEngineWithAccount(t)
+
+	writePurchases(t, account)
+	writeRate(t, account, "EUR", "USD", 1.10)
+
+	q := baseQuery("total_revenue")
+	q.Filters = []Filter{purchaseFilter}
+	q.Currency = "USD"
+
+	result := run(t, engine, q)
+
+	if result.Meta.UnconvertedRevenue != nil {
+		t.Errorf("everything converted, but %+v is listed as left out", result.Meta.UnconvertedRevenue)
+	}
+
+	if warning, ok := result.Meta.MetricWarnings["total_revenue"]; ok {
+		t.Errorf("everything converted, but the total warns %+v", warning)
 	}
 }
 
