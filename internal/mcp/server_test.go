@@ -678,6 +678,68 @@ func TestQueryStatsSaysWhatANamedCurrencyLeftOut(t *testing.T) {
 	}
 }
 
+// TestQueryStatsSaysImportedPurchasesHaveNoRevenue checks that a model asking
+// for money over imported history is told the total leaves those purchases
+// out, rather than repeating a figure that is short with no caveat.
+func TestQueryStatsSaysImportedPurchasesHaveNoRevenue(t *testing.T) {
+	f := newFixture(t)
+	seedMixedCurrencyPurchases(t, f)
+
+	ctx := context.Background()
+
+	account, err := f.API.Accounts.Open(ctx, teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	covered, err := query.ImportedCoverage([]string{"event:name"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	name, err := account.Intern.ID(ctx, intern.EventName, "Purchase")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	column, _ := query.ImportedColumn("event:name")
+	day := time.Date(2026, 8, 27, 0, 0, 0, 0, time.UTC).Unix()
+
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{"INSERT INTO imports (id, site_id, source, label, status, created_at) VALUES (1, ?, 'csv', 'fixture', 'completed', 0)", []any{siteID}},
+		{"INSERT INTO imported_rollups (import_id, site_id, timestamp, covered, visitors, visits, pageviews, events, " + column +
+			") VALUES (1, ?, ?, ?, 4, 4, 0, 4, ?)", []any{siteID, day, int64(covered), name}},
+	} {
+		if _, err := account.Writer().ExecContext(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	answer := f.tool(t, "query_stats",
+		`{"site_id":"example.com","metrics":["events","total_revenue"],"date_range":"7d","currency":"USD","include_imported":true,`+
+			`"filters":[["is","event:name",["Purchase"]]]}`)
+	if answer.IsError {
+		t.Fatalf("the query must answer: %s", answer.Content[0].Text)
+	}
+
+	var result query.Result
+	structured(t, answer, &result)
+
+	if result.Meta.ImportedWithoutRevenue != 4 {
+		t.Errorf("imported without revenue = %d, want the 4 imported purchases", result.Meta.ImportedWithoutRevenue)
+	}
+
+	text := answer.Content[0].Text
+	for _, want := range []string{"imported history carries no revenue", "4 imported events"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the answer does not say what imports left out (%s): %q", want, text)
+		}
+	}
+}
+
 // TestComparePeriodsTotalsMixedCurrenciesOnceOneIsNamed checks the comparison
 // tool takes the same argument. Its earlier week holds no revenue, so the
 // money now is set against zero.

@@ -49,6 +49,8 @@
   "dashboard.behavior.goals.caveat": "Unique conversions count each visitor once. Total conversions count every matching event. CR is the share of visitors who converted.",
   "dashboard.behavior.goals.manage": "Manage goals",
   "dashboard.behavior.goals.revenue": "{amount} revenue",
+  "dashboard.behavior.goals.revenue_imported_one": "Leaves out {conversions} imported conversion: imports carry no revenue",
+  "dashboard.behavior.goals.revenue_imported_other": "Leaves out {conversions} imported conversions: imports carry no revenue",
   "dashboard.behavior.goals.revenue_unconverted": "{amounts} not counted: no exchange rate into {currency}",
   "dashboard.behavior.partial": "Reporting starts {from}, when this configuration became measurable.",
   "dashboard.behavior.properties.caveat": "Custom properties are values sent with events. Visitors, visits, and events are counted separately; the missing row reveals events that did not send this property.",

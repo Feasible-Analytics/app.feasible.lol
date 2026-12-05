@@ -88,6 +88,12 @@ type ReportRow struct {
 	// without saying why.
 	UnconvertedRevenue []query.UnconvertedRevenue `json:"unconverted_revenue,omitempty"`
 
+	// ImportedWithoutRevenue is how many of this goal's conversions came from
+	// imported history, which carries no amounts. TotalConversions includes
+	// them and Revenue cannot, so the row says how many purchases its money
+	// does not cover.
+	ImportedWithoutRevenue int64 `json:"imported_without_revenue,omitempty"`
+
 	// From is the instant this goal's counting actually started, which is the
 	// later of the report range and the goal's creation. It is returned rather
 	// than implied because a goal created halfway through the period reports a
@@ -278,6 +284,7 @@ func countGoal(ctx context.Context, engine *query.Engine, req ReportRequest, goa
 		row.AverageRevenue = int64(values[3])
 		row.Currency = reportCurrency(req, goal)
 		row.UnconvertedRevenue = result.Meta.UnconvertedRevenue
+		row.ImportedWithoutRevenue = result.Meta.ImportedWithoutRevenue
 	}
 
 	return nil

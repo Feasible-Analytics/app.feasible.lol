@@ -495,6 +495,16 @@ func (x *executor) importedPass(ctx context.Context, r Resolved, groups *groupSe
 	shared = append(shared, filters...)
 	shared = append(shared, x.restrictions(dims, restrict)...)
 
+	// Imported rows carry no money, so a money metric covers native events
+	// only while every other metric beside it includes the imported ones. The
+	// count of imported events is read before the composite check below,
+	// because a query that asks for revenue alone is left just as short.
+	if x.wantsMoney() && !x.comparison {
+		if err := x.countImportedWithoutRevenue(ctx, segments, selected, shared); err != nil {
+			return err
+		}
+	}
+
 	columns, targets := x.importedColumnsFor()
 	if len(columns) == 0 {
 		// Every metric in the query is a composite. There is nothing an
@@ -512,21 +522,9 @@ func (x *executor) importedPass(ctx context.Context, r Resolved, groups *groupSe
 	// metric is a total, so a group's number is the sum of its slices' — which
 	// is what makes reading a wide bucket beside a loose day sound.
 	for _, segment := range segments {
-		conditions := []expr{
-			inInt64(importedAlias+".site_id", x.query.SiteIDs),
-			{
-				SQL:  importedAlias + ".timestamp >= ? AND " + importedAlias + ".timestamp < ?",
-				Args: []any{segment.start.Unix(), segment.end.Unix()},
-			},
-			selectionCondition(selected),
-		}
-
-		conditions = append(conditions, segment.wideCondition()...)
-		conditions = append(conditions, shared...)
-
 		st := statement{
 			table: tableEvents, alias: importedAlias, nameOverride: segment.table,
-			dims: dims, columns: columns, conditions: conditions,
+			dims: dims, columns: columns, conditions: segment.conditions(x.query.SiteIDs, selected, shared),
 		}
 
 		sqlText, args := x.renderStatement(st)
@@ -535,6 +533,61 @@ func (x *executor) importedPass(ctx context.Context, r Resolved, groups *groupSe
 			return err
 		}
 	}
+
+	return nil
+}
+
+// conditions is the WHERE clause one slice of imported rows is read under: the
+// sites, the slice's window, the chosen shape of each import, and whatever the
+// query's own filters added.
+func (s importedSegment) conditions(sites []int64, selected []importSelection, shared []expr) []expr {
+	conditions := []expr{
+		inInt64(importedAlias+".site_id", sites),
+		{
+			SQL:  importedAlias + ".timestamp >= ? AND " + importedAlias + ".timestamp < ?",
+			Args: []any{s.start.Unix(), s.end.Unix()},
+		},
+		selectionCondition(selected),
+	}
+
+	conditions = append(conditions, s.wideCondition()...)
+
+	return append(conditions, shared...)
+}
+
+// countImportedWithoutRevenue reads how many imported events this query takes
+// in, and warns on every money metric when there are any. Imported history is
+// stored as daily counts with no amounts, so those events are conversions in
+// every other column and nothing at all in the revenue one.
+func (x *executor) countImportedWithoutRevenue(ctx context.Context, segments []importedSegment, selected []importSelection, shared []expr) error {
+	var total int64
+
+	for _, segment := range segments {
+		st := statement{
+			table: tableEvents, alias: importedAlias, nameOverride: segment.table,
+			columns:    []expr{{SQL: "COALESCE(SUM(" + importedAlias + ".events), 0)"}},
+			conditions: segment.conditions(x.query.SiteIDs, selected, shared),
+		}
+
+		sqlText, args := x.renderStatement(st)
+
+		var events int64
+		if err := x.engine.db.QueryRowContext(ctx, sqlText, args...).Scan(&events); err != nil {
+			return fmt.Errorf("query: count imported events without revenue: %w", err)
+		}
+
+		total += events
+	}
+
+	if total <= 0 {
+		return nil
+	}
+
+	x.importedWithoutRevenue += total
+
+	x.warnRevenue(WarnImportedRevenue, fmt.Sprintf(
+		"revenue covers natively collected events only: imported history carries no revenue, "+
+			"so the %d imported events in this range are not in this figure", total))
 
 	return nil
 }

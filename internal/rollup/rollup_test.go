@@ -2007,6 +2007,96 @@ func TestTheDerivationSumsEveryFactColumn(t *testing.T) {
 	}
 }
 
+// TestRevenueOverSummarisedDaysIsReadInFull checks that a long revenue report
+// is never short of the days the summary holds. The summary tables carry no
+// money, so a revenue query must read every day from the raw events, and its
+// total must be the raw total whether or not the days have been summarised.
+func TestRevenueOverSummarisedDaysIsReadInFull(t *testing.T) {
+	if testing.Short() {
+		t.Skip("generating a realistic dataset takes a few seconds")
+	}
+
+	// Sixty days, so a twelve-month report holds a month of purchases that a
+	// twenty-eight-day one does not.
+	account, site, now := seedDatabaseOver(t, 60, 20_000)
+
+	builder := rollup.New(account.Writer())
+	builder.Now = func() time.Time { return now }
+	builder.Sleep = rollup.NoRest
+
+	location := site.Location()
+	today := query.RollupBucketStart(now.In(location), query.GrainDay, location)
+
+	for _, grain := range []query.Grain{query.GrainDay, query.GrainWeek, query.GrainMonth} {
+		to := today.AddDate(0, 0, 1)
+		if grain.Derived() {
+			to = query.RollupBucketStart(today, grain, location)
+		}
+
+		if err := builder.Rebuild(context.Background(), rollup.Request{
+			Site: site, Grain: grain, From: today.AddDate(0, 0, -90), To: to, CoverThrough: today,
+			FromBeginning: true,
+		}); err != nil {
+			t.Fatalf("rebuild %s: %v", grain, err)
+		}
+	}
+
+	raw := query.New(account.Reader())
+	raw.Router = query.RawRouter{}
+	raw.Now = func() time.Time { return now }
+
+	rolled := query.New(account.Reader())
+	rolled.Now = func() time.Time { return now }
+
+	// Without a summary to read, raw against raw agrees and proves nothing.
+	headline := answer(t, rolled, query.Query{
+		SiteIDs: []int64{site.ID}, Metrics: []string{"visitors"},
+		DateRange: query.DateRange{Preset: query.RangeLast28Days}, Timezone: site.Timezone,
+	})
+	if !slices.Contains(headline.Meta.Sources, "rollup") {
+		t.Fatalf("the headline read %v, so no day was summarised and nothing under test ran", headline.Meta.Sources)
+	}
+
+	metrics := []string{"events", "total_revenue"}
+	totals := map[string]float64{}
+
+	for _, preset := range []string{query.RangeLast28Days, query.RangeLast12Months, query.RangeAll} {
+		for _, dimension := range [][]string{nil, {"time:month"}} {
+			q := query.Query{
+				SiteIDs:    []int64{site.ID},
+				Metrics:    metrics,
+				Dimensions: dimension,
+				DateRange:  query.DateRange{Preset: preset},
+				Timezone:   site.Timezone,
+				Filters:    []query.Filter{{Operator: query.OpIs, Dimension: "event:name", Values: []string{"Purchase"}}},
+				Currency:   "USD",
+			}
+
+			name := fmt.Sprintf("%s %v", preset, dimension)
+			fromRollup := answer(t, rolled, q)
+
+			if slices.Contains(fromRollup.Meta.Sources, "rollup") {
+				t.Errorf("%s read the summary, which holds no revenue", name)
+			}
+
+			compare(t, name, metrics, answer(t, raw, q), fromRollup)
+
+			if dimension == nil && len(fromRollup.Results) > 0 {
+				totals[preset] = fromRollup.Results[0].Metrics[1]
+			}
+		}
+	}
+
+	if totals[query.RangeLast28Days] <= 0 {
+		t.Fatal("the seed wrote no revenue in the last 28 days, so the comparison proved nothing")
+	}
+
+	if totals[query.RangeLast12Months] <= totals[query.RangeLast28Days] {
+		t.Errorf("12-month revenue %v is not above 28-day revenue %v, so the older summarised days were left out",
+			totals[query.RangeLast12Months], totals[query.RangeLast28Days])
+	}
+}
+
 // TestSummarisingAnImportChangesNoAnswer is the whole claim of the imported
 // summaries in one assertion.
 //

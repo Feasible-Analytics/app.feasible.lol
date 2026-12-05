@@ -53,6 +53,10 @@ type executor struct {
 	// over every segment so the warning describes the whole range.
 	unconverted map[string]*UnconvertedRevenue
 
+	// importedWithoutRevenue is how many imported events the query counted
+	// that no money metric can include, because imports carry no amounts.
+	importedWithoutRevenue int64
+
 	// comparison marks the executor that answers the earlier period. It never
 	// paginates: its rows are looked up by key, not read off a page.
 	comparison bool

@@ -235,12 +235,13 @@ function GoalsPanel({
 							const filter = goalFilter(row.goal);
 							const revenue = row.goal.is_revenue ? formatMoney(row.revenue, row.currency ?? row.goal.currency ?? "") : "";
 							const unconverted = row.goal.is_revenue ? unconvertedNote(row) : "";
+							const imported = row.goal.is_revenue ? importedNote(row) : "";
 
 							return (
 								<li key={row.goal.id} className="group/row relative grid min-h-11 grid-cols-[minmax(0,1fr)_60px_60px_60px] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_90px_90px_80px]">
 									{row.unique_conversions > 0 && <Bar share={row.unique_conversions / peak} />}
 									{filter && <button type="button" onClick={() => onFilter(filter, row.label)} title={t("dashboard.row.filter_by", { name: row.label })} className="absolute inset-0"><span className="sr-only">{t("dashboard.row.filter_by", { name: row.label })}</span></button>}
-									<span className="pointer-events-none relative min-w-0 pl-2"><span className="block truncate text-sm font-medium text-body" title={row.label}>{row.label}</span>{revenue && <span className="block truncate text-[11px] text-muted">{t("dashboard.behavior.goals.revenue", { amount: revenue })}</span>}{unconverted && <span className="block text-[11px] text-warn-ink">{unconverted}</span>}</span>
+									<span className="pointer-events-none relative min-w-0 pl-2"><span className="block truncate text-sm font-medium text-body" title={row.label}>{row.label}</span>{revenue && <span className="block truncate text-[11px] text-muted">{t("dashboard.behavior.goals.revenue", { amount: revenue })}</span>}{unconverted && <span className="block text-[11px] text-warn-ink">{unconverted}</span>}{imported && <span className="block text-[11px] text-warn-ink">{imported}</span>}</span>
 									<NumberCell value={row.unique_conversions} /><NumberCell value={row.total_conversions} />
 									<span className="tnum pointer-events-none relative text-right text-sm text-body" title={metricTitle("conversion_rate", row.conversion_rate)}>{metricAxisValue("conversion_rate", row.conversion_rate)}</span>
 								</li>
@@ -871,6 +872,17 @@ export function unconvertedNote(row: Pick<GoalReportRow, "unconverted_revenue" |
 	);
 
 	return t("dashboard.behavior.goals.revenue_unconverted", { amounts, currency: row.currency ?? row.goal.currency ?? "" });
+}
+
+/** importedNote says how many of a goal's conversions came from imported
+ * history and so have no money in the revenue above them, or is empty when
+ * none did. Imports carry counts and no amounts, so without it the
+ * conversions column and the revenue line describe different purchases. */
+export function importedNote(row: Pick<GoalReportRow, "imported_without_revenue">): string {
+	const count = row.imported_without_revenue ?? 0;
+	if (count <= 0) return "";
+
+	return n("dashboard.behavior.goals.revenue_imported", count, { conversions: exact(count) });
 }
 
 /** formatMoney renders stored minor units in the requested currency. */

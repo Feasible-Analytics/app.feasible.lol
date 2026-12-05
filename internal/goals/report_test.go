@@ -304,6 +304,69 @@ func TestRevenueOnAGoalIsCountedInMinorUnits(t *testing.T) {
 	if row.UnconvertedRevenue != nil {
 		t.Errorf("a single-currency goal listed unconverted revenue %+v", row.UnconvertedRevenue)
 	}
+
+	if row.ImportedWithoutRevenue != 0 {
+		t.Errorf("nothing was imported, but %d imported conversions are listed", row.ImportedWithoutRevenue)
+	}
+}
+
+// importPurchases writes an import holding count purchases on the fixture's
+// first day. Imported history is daily counts, so the purchases have no
+// amounts, which is what every import source gives us.
+func importPurchases(t *testing.T, db *sql.DB, count int64) {
+	t.Helper()
+
+	ctx := context.Background()
+
+	if _, err := db.ExecContext(ctx,
+		"INSERT INTO imports (id, site_id, source, label, status, created_at) VALUES (1, ?, 'csv', 'fixture', 'completed', 0)",
+		siteID); err != nil {
+		t.Fatal(err)
+	}
+
+	covered, err := query.ImportedCoverage([]string{"event:name"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	column, _ := query.ImportedColumn("event:name")
+	names, _ := query.ImportedInterned("event:name")
+
+	// The fixture's own purchase has already interned the name.
+	if _, err := db.ExecContext(ctx,
+		"INSERT INTO imported_rollups (import_id, site_id, timestamp, covered, visitors, visits, pageviews, events, "+column+
+			") VALUES (1, ?, ?, ?, ?, ?, 0, ?, (SELECT id FROM "+names.Table()+" WHERE value = 'Purchase'))",
+		siteID, time.Date(2026, 8, 29, 0, 0, 0, 0, time.UTC).Unix(), int64(covered), count, count, count); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestImportedPurchasesAreNamedBesideTheRevenue is the demo's year of history.
+// Imported purchases are conversions like any other, but they carry no money,
+// so the row's revenue covers the native purchase alone and the row says how
+// many imported ones that leaves out.
+func TestImportedPurchasesAreNamedBesideTheRevenue(t *testing.T) {
+	db, engine := newFixture(t)
+	importPurchases(t, db, 3)
+
+	mustCreate(t, db, Goal{
+		SiteID: siteID, Kind: KindEvent, EventName: "Purchase", DisplayName: "Purchases",
+		IsRevenue: true, Currency: "USD",
+	})
+
+	row := rowFor(t, report(t, db, engine, ReportRequest{}), "Purchases")
+
+	if row.TotalConversions != 4 {
+		t.Errorf("total conversions = %d, want 4 — one native purchase and three imported", row.TotalConversions)
+	}
+
+	if row.Revenue != 5000 {
+		t.Errorf("revenue = %d, want 5000 — the imported purchases carry no amounts", row.Revenue)
+	}
+
+	if row.ImportedWithoutRevenue != 3 {
+		t.Errorf("imported without revenue = %d, want 3", row.ImportedWithoutRevenue)
+	}
 }
 
 // withEuroPurchases adds two purchases in euros to visit 6, twenty and thirty

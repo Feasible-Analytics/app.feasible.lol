@@ -277,6 +277,7 @@ func (e *Engine) run(ctx context.Context, q Query) (*Result, error) {
 	// of the answer when a filtered breakdown comes back looking thin.
 	result.Meta.ImportGaps = primary.importGaps()
 	result.Meta.UnconvertedRevenue = primary.unconvertedList()
+	result.Meta.ImportedWithoutRevenue = primary.importedWithoutRevenue
 
 	// Every metric of a sampled answer carries the caveat, not the response
 	// once. The response is read per metric — a client greys out the figure it

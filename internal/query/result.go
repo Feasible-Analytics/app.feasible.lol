@@ -71,6 +71,11 @@ const (
 	// total is the one number a customer will not double-check.
 	WarnMissingRate = "missing_rate"
 
+	// WarnImportedRevenue marks a money figure over a range that reaches into
+	// imported history. Imports count conversions but carry no amounts, so the
+	// conversions beside the figure include purchases its total does not.
+	WarnImportedRevenue = "imported_revenue"
+
 	// WarnNotNumeric marks an aggregate over a custom property that held text
 	// on some of the events it was measured over. Those values are left out
 	// rather than counted as zero, and leaving them out silently is how an
@@ -131,6 +136,11 @@ type Meta struct {
 	// currency, for the primary range. It is present exactly when the
 	// missing_rate warning is.
 	UnconvertedRevenue []UnconvertedRevenue `json:"unconverted_revenue,omitempty"`
+
+	// ImportedWithoutRevenue is how many imported events the answer counted
+	// whose money is in no revenue figure, because imported history carries
+	// no amounts. It is present exactly when the imported_revenue warning is.
+	ImportedWithoutRevenue int64 `json:"imported_without_revenue,omitempty"`
 
 	// ComparisonDateRange is the resolved comparison window, when one was
 	// asked for. It is resolved server-side and echoed for the same reason the
