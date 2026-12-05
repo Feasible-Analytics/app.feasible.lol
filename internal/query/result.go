@@ -126,10 +126,29 @@ type Meta struct {
 	// imported traffic silently vanished the moment they clicked a filter.
 	ImportGaps []ImportGap `json:"import_gaps,omitempty"`
 
+	// UnconvertedRevenue is the money the totals above left out because no
+	// exchange rate into the reporting currency is stored, one entry per
+	// currency, for the primary range. It is present exactly when the
+	// missing_rate warning is.
+	UnconvertedRevenue []UnconvertedRevenue `json:"unconverted_revenue,omitempty"`
+
 	// ComparisonDateRange is the resolved comparison window, when one was
 	// asked for. It is resolved server-side and echoed for the same reason the
 	// main range is.
 	ComparisonDateRange []string `json:"comparison_date_range,omitempty"`
+}
+
+// UnconvertedRevenue is revenue in one currency that no stored rate converts
+// into the reporting currency. The amount stays in its own currency, which
+// needs no rate, so every amount that arrived is still on the page.
+type UnconvertedRevenue struct {
+	Currency string `json:"currency"`
+
+	// Events is how many revenue events carried this currency.
+	Events int64 `json:"events"`
+
+	// Revenue is their sum in hundredths of Currency.
+	Revenue int64 `json:"revenue"`
 }
 
 // ResolvedQuery is the request after normalisation, with the date range turned

@@ -36,7 +36,7 @@ import type {
 } from "../api/types";
 import type { FilterState } from "../lib/filters";
 import { compact, exact, metricAxisValue, metricTitle } from "../lib/format";
-import { n, t } from "../lib/i18n";
+import { formatterLocale, n, t } from "../lib/i18n";
 import type { SpecialGoal } from "../lib/specialgoals";
 import { filteredGoalID, specialGoal } from "../lib/specialgoals";
 import { useNearViewport, useRemote, useStats } from "../lib/useStats";
@@ -234,12 +234,13 @@ function GoalsPanel({
 						{rows.map((row) => {
 							const filter = goalFilter(row.goal);
 							const revenue = row.goal.is_revenue ? formatMoney(row.revenue, row.currency ?? row.goal.currency ?? "") : "";
+							const unconverted = row.goal.is_revenue ? unconvertedNote(row) : "";
 
 							return (
 								<li key={row.goal.id} className="group/row relative grid min-h-11 grid-cols-[minmax(0,1fr)_60px_60px_60px] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_90px_90px_80px]">
 									{row.unique_conversions > 0 && <Bar share={row.unique_conversions / peak} />}
 									{filter && <button type="button" onClick={() => onFilter(filter, row.label)} title={t("dashboard.row.filter_by", { name: row.label })} className="absolute inset-0"><span className="sr-only">{t("dashboard.row.filter_by", { name: row.label })}</span></button>}
-									<span className="pointer-events-none relative min-w-0 pl-2"><span className="block truncate text-sm font-medium text-body" title={row.label}>{row.label}</span>{revenue && <span className="block truncate text-[11px] text-muted">{t("dashboard.behavior.goals.revenue", { amount: revenue })}</span>}</span>
+									<span className="pointer-events-none relative min-w-0 pl-2"><span className="block truncate text-sm font-medium text-body" title={row.label}>{row.label}</span>{revenue && <span className="block truncate text-[11px] text-muted">{t("dashboard.behavior.goals.revenue", { amount: revenue })}</span>}{unconverted && <span className="block text-[11px] text-warn-ink">{unconverted}</span>}</span>
 									<NumberCell value={row.unique_conversions} /><NumberCell value={row.total_conversions} />
 									<span className="tnum pointer-events-none relative text-right text-sm text-body" title={metricTitle("conversion_rate", row.conversion_rate)}>{metricAxisValue("conversion_rate", row.conversion_rate)}</span>
 								</li>
@@ -853,6 +854,23 @@ function journeyHeading(direction: JourneyDirection, anchor: string): string {
 	return direction === "backward"
 		? t("dashboard.behavior.explore.backward_from", { anchor })
 		: t("dashboard.behavior.explore.forward_from", { anchor });
+}
+
+/** unconvertedNote names the money a goal's revenue left out because no
+ * exchange rate into the goal's currency is stored, or is empty when nothing
+ * was left out. Each amount is shown in its own currency, which needs no rate,
+ * so the reader sees every amount that arrived and why the total is smaller.
+ * It is a visible line rather than a hover title because the row's label sits
+ * under the filter button and never receives the pointer. */
+export function unconvertedNote(row: Pick<GoalReportRow, "unconverted_revenue" | "currency" | "goal">): string {
+	const list = row.unconverted_revenue ?? [];
+	if (list.length === 0) return "";
+
+	const amounts = new Intl.ListFormat(formatterLocale(), { style: "long", type: "conjunction" }).format(
+		list.map((entry) => formatMoney(entry.revenue, entry.currency)),
+	);
+
+	return t("dashboard.behavior.goals.revenue_unconverted", { amounts, currency: row.currency ?? row.goal.currency ?? "" });
 }
 
 /** formatMoney renders stored minor units in the requested currency. */

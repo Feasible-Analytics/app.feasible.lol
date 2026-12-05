@@ -11,6 +11,7 @@ package goals
 import (
 	"context"
 	"database/sql"
+	"reflect"
 	"testing"
 	"time"
 
@@ -296,6 +297,83 @@ func TestRevenueOnAGoalIsCountedInMinorUnits(t *testing.T) {
 
 	if row.Currency != "USD" {
 		t.Errorf("currency = %q, want USD", row.Currency)
+	}
+
+	// One currency, all of it converted, so nothing is listed as left out and
+	// the field stays out of the response.
+	if row.UnconvertedRevenue != nil {
+		t.Errorf("a single-currency goal listed unconverted revenue %+v", row.UnconvertedRevenue)
+	}
+}
+
+// withEuroPurchases adds two purchases in euros to visit 6, twenty and thirty
+// euros, for the tests below that need money in a second currency. The
+// fixture is restored when the test ends.
+func withEuroPurchases(t *testing.T) {
+	t.Helper()
+
+	saved := fixtureEvents
+	fixtureEvents = append(append([]eventRow(nil), saved...),
+		eventRow{id: 101, session: 6, user: visitorB, timestamp: at(30, 12, 4), name: "Purchase", page: "/order/complete", revenue: 2000, currency: "EUR"},
+		eventRow{id: 102, session: 6, user: visitorB, timestamp: at(30, 12, 5), name: "Purchase", page: "/order/complete", revenue: 3000, currency: "EUR"},
+	)
+	t.Cleanup(func() { fixtureEvents = saved })
+}
+
+// TestRevenueInACurrencyWithNoRateIsListedRatherThanDropped is the case a
+// reviewer reported: a goal in dollars, purchases in dollars and euros, and no
+// exchange rate stored. The euros cannot be added to the dollars, so they are
+// left out of the total and listed beside it in their own currency, rather
+// than counted as conversions while their money vanished.
+func TestRevenueInACurrencyWithNoRateIsListedRatherThanDropped(t *testing.T) {
+	withEuroPurchases(t)
+	db, engine := newFixture(t)
+
+	mustCreate(t, db, Goal{
+		SiteID: siteID, Kind: KindEvent, EventName: "Purchase", DisplayName: "Purchases",
+		IsRevenue: true, Currency: "USD",
+	})
+
+	row := rowFor(t, report(t, db, engine, ReportRequest{}), "Purchases")
+
+	if row.TotalConversions != 3 {
+		t.Errorf("total conversions = %d, want 3 — every purchase converts whatever its currency", row.TotalConversions)
+	}
+
+	if row.Revenue != 5000 || row.Currency != "USD" {
+		t.Errorf("revenue = %d %s, want 5000 USD — only the dollars can be totalled", row.Revenue, row.Currency)
+	}
+
+	want := []query.UnconvertedRevenue{{Currency: "EUR", Events: 2, Revenue: 5000}}
+	if !reflect.DeepEqual(row.UnconvertedRevenue, want) {
+		t.Errorf("unconverted revenue = %+v, want %+v", row.UnconvertedRevenue, want)
+	}
+}
+
+// TestRevenueWithAStoredRateIsConvertedAndNothingIsListed checks the other side:
+// once a rate exists the euros join the total and nothing is left out.
+func TestRevenueWithAStoredRateIsConvertedAndNothingIsListed(t *testing.T) {
+	withEuroPurchases(t)
+	db, engine := newFixture(t)
+
+	if err := StoreRates(context.Background(), db, "USD", map[string]float64{"EUR": 1.10}, fixtureNow); err != nil {
+		t.Fatal(err)
+	}
+
+	mustCreate(t, db, Goal{
+		SiteID: siteID, Kind: KindEvent, EventName: "Purchase", DisplayName: "Purchases",
+		IsRevenue: true, Currency: "USD",
+	})
+
+	row := rowFor(t, report(t, db, engine, ReportRequest{}), "Purchases")
+
+	// Fifty dollars, and fifty euros at 1.10.
+	if row.Revenue != 10500 {
+		t.Errorf("revenue = %d, want 10500 minor units", row.Revenue)
+	}
+
+	if row.UnconvertedRevenue != nil {
+		t.Errorf("everything converted, but %+v is listed as left out", row.UnconvertedRevenue)
 	}
 }
 

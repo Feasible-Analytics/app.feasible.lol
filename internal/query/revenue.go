@@ -12,6 +12,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 )
@@ -226,9 +227,10 @@ func (x *executor) currenciesInRange(ctx context.Context, r Resolved) ([]string,
 	return found, nil
 }
 
-// unconvertible warns when money was left out of the total because no rate
-// covered its currency. Silence here would be a revenue report that is quietly
-// missing a market.
+// unconvertible collects, per currency, the money left out of the total because
+// no rate covered it. Silence here would be a revenue report that is quietly
+// missing a market, so the amounts are kept for the warning and for the
+// response rather than only counted.
 func (x *executor) unconvertible(ctx context.Context, r Resolved, currencies []string) error {
 	conditions, err := x.conditionsFor(tableEvents, r)
 	if err != nil {
@@ -244,26 +246,106 @@ func (x *executor) unconvertible(ctx context.Context, r Resolved, currencies []s
 
 	where := and(conditions)
 
-	var (
-		count sql.NullInt64
-		list  sql.NullString
-	)
+	rows, err := x.engine.db.QueryContext(ctx,
+		"SELECT ed.revenue_currency, COUNT(*), SUM(ed.revenue_amount) FROM events e "+revenueJoin+
+			" WHERE "+where.SQL+" GROUP BY 1 ORDER BY 1",
+		where.Args...)
+	if err != nil {
+		return fmt.Errorf("query: read unconvertible revenue: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
 
-	if err := x.engine.db.QueryRowContext(ctx,
-		"SELECT COUNT(*), GROUP_CONCAT(DISTINCT ed.revenue_currency) FROM events e "+revenueJoin+" WHERE "+where.SQL,
-		where.Args...).Scan(&count, &list); err != nil {
+	// A sampled answer scales its totals up by the sampling rate, so the money
+	// it could not convert is scaled the same way or the two would not be
+	// comparable.
+	scale := 1.0
+	if x.query.SampleRate > 0 && x.query.SampleRate < 1 {
+		scale = 1 / x.query.SampleRate
+	}
+
+	for rows.Next() {
+		var (
+			currency sql.NullString
+			events   int64
+			amount   sql.NullFloat64
+		)
+
+		if err := rows.Scan(&currency, &events, &amount); err != nil {
+			return fmt.Errorf("query: read unconvertible revenue: %w", err)
+		}
+
+		if x.unconverted == nil {
+			x.unconverted = map[string]*UnconvertedRevenue{}
+		}
+
+		entry := x.unconverted[currency.String]
+		if entry == nil {
+			entry = &UnconvertedRevenue{Currency: currency.String}
+			x.unconverted[currency.String] = entry
+		}
+
+		entry.Events += int64(math.Round(float64(events) * scale))
+		entry.Revenue += int64(math.Round(amount.Float64 * scale))
+	}
+
+	if err := rows.Err(); err != nil {
 		return fmt.Errorf("query: read unconvertible revenue: %w", err)
 	}
 
-	if count.Int64 == 0 {
+	return nil
+}
+
+// unconvertedList returns the money no rate covered, ordered by currency so the
+// same range always answers in the same order, or nil when there is none.
+func (x *executor) unconvertedList() []UnconvertedRevenue {
+	if len(x.unconverted) == 0 {
 		return nil
 	}
 
-	x.warnRevenue(WarnMissingRate, fmt.Sprintf(
-		"%d events carrying revenue in %s were left out because no exchange rate into %s is stored",
-		count.Int64, list.String, x.currency))
+	list := make([]UnconvertedRevenue, 0, len(x.unconverted))
+	for _, entry := range x.unconverted {
+		list = append(list, *entry)
+	}
 
-	return nil
+	sort.Slice(list, func(i, j int) bool { return list[i].Currency < list[j].Currency })
+
+	return list
+}
+
+// warnUnconverted puts the missing-rate warning on every money metric once
+// every segment has been read, so the sentence covers the whole range rather
+// than whichever segment ran first.
+func (x *executor) warnUnconverted() {
+	list := x.unconvertedList()
+	if len(list) == 0 {
+		return
+	}
+
+	var (
+		events  int64
+		amounts []string
+	)
+
+	for _, entry := range list {
+		events += entry.Events
+		amounts = append(amounts, minorAmount(entry.Revenue)+" "+entry.Currency)
+	}
+
+	x.warnRevenue(WarnMissingRate, fmt.Sprintf(
+		"%d events carrying %s were left out because no exchange rate into %s is stored",
+		events, strings.Join(amounts, ", "), x.currency))
+}
+
+// minorAmount renders hundredths as a decimal, the way the warning sentence
+// shows an amount to a person or a model reading it.
+func minorAmount(amount int64) string {
+	sign := ""
+	if amount < 0 {
+		sign = "-"
+		amount = -amount
+	}
+
+	return fmt.Sprintf("%s%d.%02d", sign, amount/100, amount%100)
 }
 
 // warnRevenue attaches a warning to every money metric the query asked for. It

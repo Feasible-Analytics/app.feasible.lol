@@ -165,7 +165,18 @@ export interface Meta {
 	sample_rate: number;
 	sampling?: Sampling;
 	sources: string[];
+	/** Money the totals left out because no exchange rate into the reporting
+	 *  currency is stored, one entry per currency. */
+	unconverted_revenue?: UnconvertedRevenue[];
 	comparison_date_range?: string[];
+}
+
+/** Revenue in one currency that no stored rate converts. The amount stays in
+ *  its own currency, in hundredths. */
+export interface UnconvertedRevenue {
+	currency: string;
+	events: number;
+	revenue: number;
 }
 
 export interface ResolvedQuery {
@@ -211,6 +222,9 @@ export interface GoalReportRow {
 	average_revenue: number;
 	revenue_per_visitor: number;
 	currency?: string;
+	/** Money left out of revenue because no exchange rate into currency is
+	 *  stored. Absent when everything converted. */
+	unconverted_revenue?: UnconvertedRevenue[];
 	from: string;
 	partial: boolean;
 }
