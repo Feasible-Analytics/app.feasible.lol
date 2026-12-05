@@ -225,6 +225,9 @@ export interface GoalReportRow {
 	/** Money left out of revenue because no exchange rate into currency is
 	 *  stored. Absent when everything converted. */
 	unconverted_revenue?: UnconvertedRevenue[];
+	/** Conversions counted from imported history, which carries no amounts,
+	 *  so revenue does not include them. Absent when there are none. */
+	imported_without_revenue?: number;
 	from: string;
 	partial: boolean;
 }

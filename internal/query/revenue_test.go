@@ -158,6 +158,147 @@ func TestConvertedRevenueListsNothingLeftOut(t *testing.T) {
 	if warning, ok := result.Meta.MetricWarnings["total_revenue"]; ok {
 		t.Errorf("everything converted, but the total warns %+v", warning)
 	}
+
+	if result.Meta.ImportedWithoutRevenue != 0 {
+		t.Errorf("nothing was imported, but %d imported events are listed as left out", result.Meta.ImportedWithoutRevenue)
+	}
+}
+
+// seedImportedPurchases imports five purchases and nine signups on the day
+// before the fixture's own traffic. Imported history is daily counts, so the
+// purchases arrive with no amounts.
+func seedImportedPurchases(t *testing.T, account *accounts.Account) {
+	t.Helper()
+
+	seedImport(t, account, 1, []string{"event:name"}, []importedRow{
+		{timestamp: importedDay.Unix(), dimensions: map[string]string{"event:name": "Purchase"}, visitors: 4, visits: 4, events: 5},
+		{timestamp: importedDay.Unix(), dimensions: map[string]string{"event:name": "Signup"}, visitors: 9, visits: 9, events: 9},
+	})
+}
+
+// TestRevenueSaysWhichImportedConversionsItLeavesOut is the demo's twelve
+// months: conversions that include imported history beside revenue that
+// cannot, because an import carries counts and no amounts. The total stays
+// what the native events hold, and the answer says how many imported events
+// it does not cover rather than letting the two columns disagree in silence.
+func TestRevenueSaysWhichImportedConversionsItLeavesOut(t *testing.T) {
+	engine, account := newEngineWithAccount(t)
+
+	writePurchases(t, account)
+	writeRate(t, account, "EUR", "USD", 1.10)
+	seedImportedPurchases(t, account)
+
+	q := baseQuery("events", "total_revenue", "average_revenue")
+	q.DateRange = importedRange()
+	q.Filters = []Filter{purchaseFilter}
+	q.Currency = "USD"
+
+	result := run(t, engine, q)
+	row := result.Results[0]
+
+	// Two native purchases and five imported ones are seven conversions, but
+	// only the native two carry money: fifty dollars and twenty-two of euros.
+	closeTo(t, "events", row.Metrics[0], 7)
+	closeTo(t, "total_revenue", row.Metrics[1], 7200)
+	closeTo(t, "average_revenue", row.Metrics[2], 3600)
+
+	if result.Meta.ImportedWithoutRevenue != 5 {
+		t.Errorf("imported without revenue = %d, want the 5 imported purchases", result.Meta.ImportedWithoutRevenue)
+	}
+
+	for _, name := range []string{"total_revenue", "average_revenue"} {
+		warning, ok := result.Meta.MetricWarnings[name]
+		if !ok || warning.Code != WarnImportedRevenue {
+			t.Fatalf("%s must warn that imports carry no revenue, got %+v", name, warning)
+		}
+
+		if !strings.Contains(warning.Warning, "5 imported events") {
+			t.Errorf("%s warning must give the count left out, got %q", name, warning.Warning)
+		}
+	}
+
+	// The count of conversions is complete, so it carries no caveat.
+	if warning, ok := result.Meta.MetricWarnings["events"]; ok {
+		t.Errorf("events includes the imported purchases, but warns %+v", warning)
+	}
+}
+
+// TestRevenueAloneStillSaysWhatImportsLeftOut covers a query for money and
+// nothing else. No imported column is read for it, but the total is just as
+// short of the imported purchases in its range.
+func TestRevenueAloneStillSaysWhatImportsLeftOut(t *testing.T) {
+	engine, account := newEngineWithAccount(t)
+
+	writePurchases(t, account)
+	writeRate(t, account, "EUR", "USD", 1.10)
+	seedImportedPurchases(t, account)
+
+	q := baseQuery("total_revenue")
+	q.DateRange = importedRange()
+	q.Filters = []Filter{purchaseFilter}
+	q.Currency = "USD"
+
+	result := run(t, engine, q)
+
+	closeTo(t, "total_revenue", result.Results[0].Metrics[0], 7200)
+
+	if result.Meta.ImportedWithoutRevenue != 5 {
+		t.Errorf("imported without revenue = %d, want 5", result.Meta.ImportedWithoutRevenue)
+	}
+
+	if warning := result.Meta.MetricWarnings["total_revenue"]; warning.Code != WarnImportedRevenue {
+		t.Errorf("total_revenue warning = %+v, want %s", warning, WarnImportedRevenue)
+	}
+}
+
+// TestRevenueWithoutImportsInRangeStaysQuiet checks that the warning follows
+// the imported rows the query actually read: a range with no imported days, or
+// a query that leaves imports out, has nothing to declare.
+func TestRevenueWithoutImportsInRangeStaysQuiet(t *testing.T) {
+	engine, account := newEngineWithAccount(t)
+
+	writePurchases(t, account)
+	writeRate(t, account, "EUR", "USD", 1.10)
+	seedImportedPurchases(t, account)
+
+	// The fixture's last day only, after the imported one.
+	q := baseQuery("events", "total_revenue")
+	q.DateRange = DateRange{Preset: RangeDay}
+	q.Filters = []Filter{purchaseFilter}
+	q.Currency = "USD"
+
+	today := run(t, engine, q)
+
+	closeTo(t, "total_revenue", today.Results[0].Metrics[1], 7200)
+
+	if today.Meta.ImportedWithoutRevenue != 0 || today.Meta.MetricWarnings["total_revenue"].Code != "" {
+		t.Errorf("a day with no imports reported imported revenue: %d, %+v",
+			today.Meta.ImportedWithoutRevenue, today.Meta.MetricWarnings)
+	}
+
+	// The whole range, with imports left out of it.
+	q.DateRange = importedRange()
+	q.Include.ExcludeImports = true
+
+	native := run(t, engine, q)
+
+	closeTo(t, "events", native.Results[0].Metrics[0], 2)
+
+	if native.Meta.ImportedWithoutRevenue != 0 || native.Meta.MetricWarnings["total_revenue"].Code != "" {
+		t.Errorf("a native-only query reported imported revenue: %d, %+v",
+			native.Meta.ImportedWithoutRevenue, native.Meta.MetricWarnings)
+	}
+
+	// A breakdown of the imported signups alone reads no purchase, so it
+	// takes in nine imported events and says so.
+	q.Include.ExcludeImports = false
+	q.Filters = []Filter{{Operator: OpIs, Dimension: "event:name", Values: []string{"Signup"}}}
+
+	signups := run(t, engine, q)
+
+	if signups.Meta.ImportedWithoutRevenue != 9 {
+		t.Errorf("imported signups without revenue = %d, want 9", signups.Meta.ImportedWithoutRevenue)
+	}
 }
 
 // TestASingleCurrencyNeedsNoConfiguration checks the case that has to work out

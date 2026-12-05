@@ -15,7 +15,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { FunnelReport, FunnelReportStep, Goal, JourneyAnchor } from "../api/types";
 import { SPECIAL_GOALS } from "../lib/specialgoals";
 import { PanelFrame } from "./atoms";
-import { FunnelChart, anchorKey, behaviorCaveat, behaviorEnabled, blockHeight, filterAnchors, goalFilter, goalsFooter, goalsPrompt, hiddenGoalsNote, unconvertedNote } from "./GoalsCard";
+import { FunnelChart, anchorKey, behaviorCaveat, behaviorEnabled, blockHeight, filterAnchors, goalFilter, goalsFooter, goalsPrompt, hiddenGoalsNote, importedNote, unconvertedNote } from "./GoalsCard";
 
 // The catalogue is read once from the page, so it is stubbed before any test
 // asks for a string. It is the real English file rather than a hand-written
@@ -467,5 +467,16 @@ test("revenue no rate converts is named beside the total, in its own currency", 
 			],
 		}),
 		"€50.00 and £12.00 not counted: no exchange rate into USD",
+	);
+});
+
+test("imported conversions the revenue cannot include are named under it", () => {
+	assert.equal(importedNote({}), "", "a goal with no imported conversions adds no line");
+	assert.equal(importedNote({ imported_without_revenue: 0 }), "");
+
+	assert.equal(importedNote({ imported_without_revenue: 1 }), "Leaves out 1 imported conversion: imports carry no revenue");
+	assert.equal(
+		importedNote({ imported_without_revenue: 6152 }),
+		"Leaves out 6,152 imported conversions: imports carry no revenue",
 	);
 });

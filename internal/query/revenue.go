@@ -360,6 +360,11 @@ func (x *executor) warnRevenue(code, message string) {
 	}
 }
 
+// wantsMoney reports whether the query asked for any money metric.
+func (x *executor) wantsMoney() bool {
+	return x.wants("total_revenue") || x.wants("average_revenue") || x.wants("revenue_per_visitor")
+}
+
 // wants reports whether the query asked for a metric.
 func (x *executor) wants(name string) bool {
 	for _, metric := range x.query.Metrics {
