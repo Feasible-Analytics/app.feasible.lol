@@ -564,14 +564,11 @@ func TestARaggedStartStillReadsTheSummary(t *testing.T) {
 	}
 }
 
-// TestARaggedTotalIsReadFromWholeDays is the other half of the same decision.
-//
-// Without a time grouping a visitor is counted once across the whole range, so
-// one present in both a raw head and the first weekly bucket would be counted
-// twice. A total has no buckets to draw, so it is read from the daily summary
-// from its first day instead: no raw head, and the same read a range of a few
-// weeks gets. Twelve months almost never start on a Monday, and before this
-// every twelve-month total was a scan of a year of raw rows.
+// TestARaggedTotalIsReadFromWholeDays checks that a total over a range drawn
+// in weeks, but not starting on a Monday, is read from the daily summary from
+// its first day. Without a time grouping a visitor is counted once across the
+// whole range, so there is no raw head beside a weekly bucket to count them
+// twice.
 func TestARaggedTotalIsReadFromWholeDays(t *testing.T) {
 	now := time.Date(2026, 9, 9, 15, 0, 0, 0, time.UTC)
 
@@ -595,9 +592,9 @@ func TestARaggedTotalIsReadFromWholeDays(t *testing.T) {
 	}
 }
 
-// TestATotalThatStartsMidDayStaysRaw keeps the refusal that is still needed. A
-// range that begins partway through a day has no whole day to start from, so
-// no summary can answer it.
+// TestATotalThatStartsMidDayStaysRaw checks that a range beginning partway
+// through a day is not read from a summary, since it has no whole day to start
+// from.
 func TestATotalThatStartsMidDayStaysRaw(t *testing.T) {
 	now := time.Date(2026, 9, 9, 15, 0, 0, 0, time.UTC)
 
