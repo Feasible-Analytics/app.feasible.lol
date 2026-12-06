@@ -11,6 +11,7 @@ package goals
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -147,6 +148,16 @@ func Report(ctx context.Context, db *sql.DB, engine *query.Engine, req ReportReq
 	// created mid-period pays for one more.
 	totals := map[Window]periodTotals{}
 
+	// Event goals are read from one breakdown by event name per window. On a
+	// busy site a filtered query per goal is a full scan of the period's raw
+	// events, while the breakdown is answered from the daily summaries, and
+	// both count the same visitors.
+	byName := map[Window]*nameCounts{}
+
+	// Whether nothing was recorded between a midnight and a goal's creation,
+	// per such stretch, so goals created together are checked once.
+	quiet := map[Window]bool{}
+
 	period, err := periodFor(ctx, engine, req, full, resolved.Location, totals)
 	if err != nil {
 		return nil, err
@@ -165,7 +176,12 @@ func Report(ctx context.Context, db *sql.DB, engine *query.Engine, req ReportReq
 		}
 
 		if !window.Empty() {
-			if err := countGoal(ctx, engine, req, goal, window, resolved.Location, &row); err != nil {
+			window, err := countingWindow(ctx, engine, req, window, full, resolved.Location, quiet)
+			if err != nil {
+				return nil, err
+			}
+
+			if err := countGoal(ctx, engine, req, goal, window, resolved.Location, byName, &row); err != nil {
 				return nil, err
 			}
 
@@ -194,6 +210,66 @@ func Report(ctx context.Context, db *sql.DB, engine *query.Engine, req ReportReq
 	return result, nil
 }
 
+// countingWindow moves the start of a goal's window back to the midnight before
+// the goal was created when nothing at all was recorded between that midnight
+// and the creation. The two windows then hold exactly the same rows, and only
+// the one starting at midnight can be read from the daily summaries; a window
+// starting mid-day is a scan of every raw row in it.
+//
+// Every automatic goal is created with its site, before the site's first
+// visit, so on a busy site this is the difference between a report that reads
+// summaries and one that scans the site's whole history and runs out of time.
+// The row still says the goal counted from its creation, which stays true.
+func countingWindow(ctx context.Context, engine *query.Engine, req ReportRequest, window, full Window, loc *time.Location, quiet map[Window]bool) (Window, error) {
+	if window.Start <= full.Start {
+		return window, nil
+	}
+
+	created := time.Unix(window.Start, 0).In(loc)
+	midnight := time.Date(created.Year(), created.Month(), created.Day(), 0, 0, 0, 0, loc).Unix()
+	if midnight < full.Start {
+		midnight = full.Start
+	}
+
+	head := Window{Start: midnight, End: window.Start}
+	if head.Empty() {
+		return window, nil
+	}
+
+	empty, ok := quiet[head]
+	if !ok {
+		// Unfiltered, with bots and imports at their defaults, so the check
+		// reads the same rows every count on this report reads, and more.
+		result, err := engine.Run(ctx, query.Query{
+			SiteIDs:   []int64{req.SiteID},
+			Metrics:   []string{"events", "visits"},
+			DateRange: customRange(head, loc),
+			Timezone:  req.Timezone,
+			Exact:     true,
+		})
+		if err != nil {
+			return window, err
+		}
+
+		empty = true
+		for _, item := range result.Results {
+			for _, value := range item.Metrics {
+				if value != 0 {
+					empty = false
+				}
+			}
+		}
+
+		quiet[head] = empty
+	}
+
+	if !empty {
+		return window, nil
+	}
+
+	return Window{Start: midnight, End: window.End}, nil
+}
+
 // periodTotals is the denominator every rate on the report divides by.
 type periodTotals struct {
 	Visitors int64
@@ -216,7 +292,7 @@ func periodFor(ctx context.Context, engine *query.Engine, req ReportRequest, win
 		Exact:     req.Exact,
 	}
 
-	result, err := engine.Run(ctx, q)
+	result, err := runWhole(ctx, engine, q)
 	if err != nil {
 		return periodTotals{}, err
 	}
@@ -235,7 +311,7 @@ func periodFor(ctx context.Context, engine *query.Engine, req ReportRequest, win
 
 // countGoal fills in one row's conversions, and its money when the goal
 // carries any.
-func countGoal(ctx context.Context, engine *query.Engine, req ReportRequest, goal Goal, window Window, loc *time.Location, row *ReportRow) error {
+func countGoal(ctx context.Context, engine *query.Engine, req ReportRequest, goal Goal, window Window, loc *time.Location, byName map[Window]*nameCounts, row *ReportRow) error {
 	if goal.Kind == KindScroll {
 		return countScrollGoal(ctx, engine, req, goal, window, loc, row)
 	}
@@ -243,6 +319,12 @@ func countGoal(ctx context.Context, engine *query.Engine, req ReportRequest, goa
 	if err != nil {
 		return err
 	}
+
+	counted, err := countFromNames(ctx, engine, req, goal, filters, window, loc, byName, row)
+	if err != nil || counted {
+		return err
+	}
+
 	filters = append(filters, req.Filters...)
 
 	// A visitor is the unit of a unique conversion. The same person converting
@@ -264,7 +346,7 @@ func countGoal(ctx context.Context, engine *query.Engine, req ReportRequest, goa
 		Exact:     req.Exact,
 	}
 
-	result, err := engine.Run(ctx, q)
+	result, err := runWhole(ctx, engine, q)
 	if err != nil {
 		return err
 	}
@@ -288,6 +370,136 @@ func countGoal(ctx context.Context, engine *query.Engine, req ReportRequest, goa
 	}
 
 	return nil
+}
+
+// nameCounts is one window's visitors and events per event name, read in a
+// single breakdown and shared by every event goal over that window.
+type nameCounts struct {
+	rows map[string]nameCount
+
+	// complete is false when the breakdown stopped at its row limit, so a name
+	// missing from rows is unknown rather than zero.
+	complete bool
+}
+
+// nameCount is one event name's line of the breakdown.
+type nameCount struct {
+	Visitors int64
+	Events   int64
+}
+
+// countFromNames answers an event goal from the breakdown by event name when
+// that breakdown counts exactly what the goal's own filter would. It reports
+// false, having changed nothing, for every goal it cannot answer that way, and
+// the caller then runs the goal's own query.
+//
+// The breakdown only fits a goal that is nothing but a case-sensitive list of
+// event names: no money, which the breakdown does not read; no property
+// constraint and no dashboard filter, which would narrow rows the summary has
+// already collapsed. It also needs at most one of the goal's names to have
+// fired, because a visitor who fired two of them is one unique conversion and
+// would be two once the lines were added together.
+func countFromNames(ctx context.Context, engine *query.Engine, req ReportRequest, goal Goal, filters []query.Filter, window Window, loc *time.Location, cache map[Window]*nameCounts, row *ReportRow) (bool, error) {
+	if goal.Kind != KindEvent || goal.IsRevenue || len(req.Filters) > 0 || len(filters) != 1 {
+		return false, nil
+	}
+
+	filter := filters[0]
+	if filter.Dimension != "event:name" || filter.Operator != query.OpIs || filter.CaseInsensitive {
+		return false, nil
+	}
+
+	counts, err := namesFor(ctx, engine, req, window, loc, cache)
+	if err != nil {
+		return false, err
+	}
+
+	if !counts.complete {
+		return false, nil
+	}
+
+	var (
+		found   nameCount
+		matched int
+	)
+
+	for _, name := range filter.Values {
+		if count, ok := counts.rows[name]; ok {
+			found = count
+			matched++
+		}
+	}
+
+	if matched > 1 {
+		return false, nil
+	}
+
+	row.UniqueConversions = found.Visitors
+	row.TotalConversions = found.Events
+	row.ConvertedVisitors = found.Visitors
+
+	return true, nil
+}
+
+// namesFor reads the breakdown by event name over one window, caching it so
+// every event goal sharing the window shares the one query.
+func namesFor(ctx context.Context, engine *query.Engine, req ReportRequest, window Window, loc *time.Location, cache map[Window]*nameCounts) (*nameCounts, error) {
+	if cached, ok := cache[window]; ok {
+		return cached, nil
+	}
+
+	q := query.Query{
+		SiteIDs:    []int64{req.SiteID},
+		Metrics:    []string{"visitors", "events"},
+		Dimensions: []string{"event:name"},
+		DateRange:  customRange(window, loc),
+		Timezone:   req.Timezone,
+		Exact:      req.Exact,
+		Pagination: query.Pagination{Limit: query.MaxLimit},
+	}
+
+	result, err := runWhole(ctx, engine, q)
+	if err != nil {
+		return nil, err
+	}
+
+	counts := &nameCounts{
+		rows:     make(map[string]nameCount, len(result.Results)),
+		complete: len(result.Results) < query.MaxLimit,
+	}
+
+	for _, item := range result.Results {
+		if len(item.Dimensions) == 0 || len(item.Metrics) < 2 {
+			continue
+		}
+
+		counts.rows[item.Dimensions[0]] = nameCount{Visitors: int64(item.Metrics[0]), Events: int64(item.Metrics[1])}
+	}
+
+	cache[window] = counts
+
+	return counts, nil
+}
+
+// runWhole runs a query whose figures need every event of a visitor, and runs
+// it again exactly when the engine's automatic sample refuses it. A sample can
+// never count unique visitors, so on a site busy enough to cross the sampling
+// budget the exact answer is the only answer this report has; without the
+// retry the page shows the refusal instead of the goals.
+func runWhole(ctx context.Context, engine *query.Engine, q query.Query) (*query.Result, error) {
+	result, err := engine.Run(ctx, q)
+	if err == nil || q.Exact {
+		return result, err
+	}
+
+	var refused *query.Error
+	if !errors.As(err, &refused) || refused.Code != query.ErrRequiresExactCode {
+		return result, err
+	}
+
+	q.Exact = true
+
+	return engine.Run(ctx, q)
 }
 
 // countScrollGoal counts visitors whose engagement measurement reached the
@@ -385,14 +597,18 @@ func resolveRange(ctx context.Context, db *sql.DB, engine *query.Engine, siteID 
 // earliestEvent finds a site's first native or imported event, which is where
 // “all time” starts. A site with neither answers the zero time, which the range
 // resolver turns into today rather than into 1970.
+//
+// Each table answers its own minimum, which SQLite reads off the front of the
+// site's timestamp index. A minimum over the union of both tables' rows reads
+// every row instead, which on a busy site takes longer than the request has.
 func earliestEvent(ctx context.Context, db *sql.DB, siteID int64) (time.Time, error) {
 	var earliest sql.NullInt64
 
 	if err := db.QueryRowContext(ctx, `
 		SELECT MIN(timestamp) FROM (
-			SELECT timestamp FROM events WHERE site_id = ?
+			SELECT MIN(timestamp) AS timestamp FROM events WHERE site_id = ?
 			UNION ALL
-			SELECT timestamp FROM imported_rollups WHERE site_id = ?
+			SELECT MIN(timestamp) AS timestamp FROM imported_rollups WHERE site_id = ?
 		)`, siteID, siteID).Scan(&earliest); err != nil {
 		return time.Time{}, fmt.Errorf("goals: first event: %w", err)
 	}

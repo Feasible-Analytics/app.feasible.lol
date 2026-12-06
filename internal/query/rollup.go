@@ -801,8 +801,17 @@ func readDimensions(read *rollupRead, q *Query, blueprint *plan, resolved Resolv
 
 		read.perBucket = read.timeIndex >= 0
 
+		// A total over a range that starts inside a week or a month has no
+		// bucket to draw, so it is read from the whole days under it, exactly
+		// as a shorter range is. Splitting off a raw head instead would count a
+		// visitor on both sides of it twice. Only a range that does not even
+		// start on a day stays raw.
 		if !read.perBucket && !resolved.Start.Equal(RollupBucketStart(resolved.Start, read.grain, resolved.Location)) {
-			return false
+			if !resolved.Start.Equal(startOfDay(resolved.Start, resolved.Location)) {
+				return false
+			}
+
+			read.grain = GrainDay
 		}
 
 	default:

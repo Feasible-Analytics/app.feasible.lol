@@ -10,6 +10,7 @@ package goals
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -261,4 +262,36 @@ func fixtureWindow(t *testing.T) Window {
 	t.Helper()
 
 	return Window{Start: at(29, 0, 0), End: at(31, 0, 0)}
+}
+
+// TestThePropertyReportAnswersOnABusySite checks the property breakdown on the
+// goals card past the sampling budget. Its visitor column cannot be sampled,
+// so the engine refuses a sample, and the report must answer exactly with the
+// numbers a quiet site gets rather than show that refusal.
+func TestThePropertyReportAnswersOnABusySite(t *testing.T) {
+	db, engine := newFixture(t)
+
+	ctx := context.Background()
+
+	if _, err := Allow(ctx, db, siteID, "plan", ScopeEvent, fixtureNow); err != nil {
+		t.Fatal(err)
+	}
+
+	req := PropertyReportRequest{SiteID: siteID, Name: "plan", DateRange: fixtureRange(), Timezone: "UTC"}
+
+	quiet, err := PropertyReport(ctx, db, engine, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	engine.SampleThreshold = 1
+
+	busy, err := PropertyReport(ctx, db, engine, req)
+	if err != nil {
+		t.Fatalf("over the sampling budget the property report failed: %v", err)
+	}
+
+	if !reflect.DeepEqual(busy.Rows, quiet.Rows) || len(busy.Rows) == 0 {
+		t.Errorf("over the sampling budget the property rows changed:\nbusy  %+v\nquiet %+v", busy.Rows, quiet.Rows)
+	}
 }

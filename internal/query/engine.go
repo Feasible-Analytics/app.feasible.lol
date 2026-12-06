@@ -81,6 +81,11 @@ const DefaultQueryTimeout = 30 * time.Second
 // returns, so a client can tell "narrow this" from "you typed it wrong".
 const ErrQueryTimeoutCode = "query_timeout"
 
+// ErrRequiresExactCode is the stable code on the *Error an automatic sample
+// refuses with, because the question needs every event of a visitor or a
+// session. Asking again with Exact set is the one way to get its answer.
+const ErrRequiresExactCode = "sampling_requires_exact"
+
 // Database exposes the engine's read-only handle to feature reports that must
 // preserve event order or inspect numeric facts the grouped query API does not
 // expose. Callers must never write through it.
