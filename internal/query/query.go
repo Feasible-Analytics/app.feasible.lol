@@ -302,7 +302,7 @@ func invalid(format string, args ...any) *Error {
 func requiresExact(format string, args ...any) *Error {
 	return &Error{
 		Message: fmt.Sprintf(format, args...),
-		Code:    "sampling_requires_exact",
+		Code:    ErrRequiresExactCode,
 	}
 }
 

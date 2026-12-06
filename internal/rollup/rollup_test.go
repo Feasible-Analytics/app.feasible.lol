@@ -716,6 +716,11 @@ func TestSeededDatabaseAnswersIdenticallyFromEitherSource(t *testing.T) {
 		{Preset: query.RangeLast12Months},
 		{Preset: query.RangeAll},
 
+		// Wide enough to be drawn in weeks and starting on a Thursday, which is
+		// how twelve months look for most of the year: a total over it is read
+		// from whole days rather than refused for not starting on a Monday.
+		{Preset: query.RangeCustom, DateOnly: true, Start: raggedStart(today), End: today},
+
 		// A window entirely in the past is the one case the summary answers on
 		// its own, with no raw segment beside it — which is also the only case
 		// where the database orders and pages the summary rows itself.
@@ -2182,4 +2187,16 @@ func countWideRows(t *testing.T, account *accounts.Account) int64 {
 	}
 
 	return rows
+}
+
+// raggedStart is the Thursday about two hundred days before today. A range
+// from it is wide enough to be drawn in weeks and does not begin on a Monday,
+// which is the shape twelve months have for most of the year.
+func raggedStart(today time.Time) time.Time {
+	start := today.AddDate(0, 0, -200)
+	for start.Weekday() != time.Thursday {
+		start = start.AddDate(0, 0, 1)
+	}
+
+	return start
 }

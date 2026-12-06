@@ -449,3 +449,140 @@ func TestTheNoBackfillNoticeIsAskedForByID(t *testing.T) {
 		t.Error("the creation form has no sentence to show about backfilling")
 	}
 }
+
+// TestABusySiteStillGetsItsGoals is the busy-site case. Once a period holds
+// more raw rows than the sampling budget, the engine would sample it, and a
+// sample cannot count unique visitors, so it refuses. The report must answer
+// with exactly the numbers a quiet site gets instead of showing that refusal.
+// A one-row budget makes the fixture behave like the busiest site there is,
+// and the goals cover every path: an event goal read from the breakdown by
+// name, a plain page goal, a wildcard page goal and a revenue goal.
+func TestABusySiteStillGetsItsGoals(t *testing.T) {
+	db, engine := newFixture(t)
+
+	mustCreate(t, db, Goal{SiteID: siteID, Kind: KindEvent, EventName: "Signup", DisplayName: "Signed up"})
+	mustCreate(t, db, Goal{SiteID: siteID, Kind: KindPage, PagePattern: "/order/complete", DisplayName: "Ordered"})
+	mustCreate(t, db, Goal{SiteID: siteID, Kind: KindPage, PagePattern: "/checkout/**", DisplayName: "Checkout"})
+	mustCreate(t, db, Goal{
+		SiteID: siteID, Kind: KindEvent, EventName: "Purchase", DisplayName: "Purchases",
+		IsRevenue: true, Currency: "USD",
+	})
+
+	quiet := report(t, db, engine, ReportRequest{})
+
+	engine.SampleThreshold = 1
+
+	busy := report(t, db, engine, ReportRequest{})
+
+	if !reflect.DeepEqual(busy, quiet) {
+		t.Errorf("over the sampling budget the report changed:\nbusy  %+v\nquiet %+v", busy, quiet)
+	}
+
+	if rowFor(t, busy, "Signed up").UniqueConversions != 1 || rowFor(t, busy, "Ordered").UniqueConversions != 3 {
+		t.Errorf("the busy report lost conversions: %+v", busy.Rows)
+	}
+
+	// The dashboard's filters keep every goal off the breakdown, so this is
+	// each goal's own query retried exactly.
+	filtered := ReportRequest{Filters: []query.Filter{{Operator: query.OpIs, Dimension: "visit:source", Values: []string{"Google"}}}}
+
+	engine.SampleThreshold = 0
+	quietFiltered := report(t, db, engine, filtered)
+
+	engine.SampleThreshold = 1
+	busyFiltered := report(t, db, engine, filtered)
+
+	if !reflect.DeepEqual(busyFiltered, quietFiltered) {
+		t.Errorf("a filtered report over the sampling budget changed:\nbusy  %+v\nquiet %+v", busyFiltered, quietFiltered)
+	}
+}
+
+// TestAGoalWithTwoNamesCountsAVisitorOnce covers the one event goal that
+// matches two names: form submissions, under the current name and the legacy
+// one. A visitor who fired both is one unique conversion, which adding the
+// two lines of the breakdown by name would make two, so that goal is counted
+// by its own query whenever both names fired.
+func TestAGoalWithTwoNamesCountsAVisitorOnce(t *testing.T) {
+	saved := fixtureEvents
+	fixtureEvents = append(append([]eventRow(nil), saved...),
+		eventRow{id: 111, session: 6, user: visitorB, timestamp: at(30, 12, 6), name: EventFormSubmission, page: "/checkout"},
+		eventRow{id: 112, session: 6, user: visitorB, timestamp: at(30, 12, 7), name: EventFormSubmitLegacy, page: "/checkout"},
+	)
+	t.Cleanup(func() { fixtureEvents = saved })
+
+	db, engine := newFixture(t)
+
+	mustCreate(t, db, Goal{SiteID: siteID, Kind: KindEvent, EventName: EventFormSubmission, DisplayName: "Forms"})
+
+	row := rowFor(t, report(t, db, engine, ReportRequest{}), "Forms")
+
+	if row.UniqueConversions != 1 {
+		t.Errorf("unique conversions = %d, want 1 — one visitor sent the form under both names", row.UniqueConversions)
+	}
+
+	if row.TotalConversions != 2 {
+		t.Errorf("total conversions = %d, want 2 — both submissions count", row.TotalConversions)
+	}
+}
+
+// TestAGoalCreatedBeforeTheDaysFirstVisitCountsFromMidnight checks the window
+// a goal is counted over. Nothing happens on the 30th before nine, so a goal
+// created at six holds exactly the rows of one created at midnight, and its
+// window starts at midnight, where the daily summaries can answer it. The row
+// still says it counted from six, and its numbers are the 30th's: visitors C,
+// A and B reached the confirmation page, out of the four on the site that day.
+func TestAGoalCreatedBeforeTheDaysFirstVisitCountsFromMidnight(t *testing.T) {
+	db, engine := newFixture(t)
+
+	ctx := context.Background()
+	loc := time.UTC
+	full := Window{Start: at(29, 0, 0), End: at(31, 0, 0)}
+
+	early := Window{Start: at(30, 6, 0), End: full.End}
+
+	window, err := countingWindow(ctx, engine, ReportRequest{SiteID: siteID, Timezone: "UTC"}, early, full, loc, map[Window]bool{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if window.Start != at(30, 0, 0) || window.End != full.End {
+		t.Errorf("a goal created before the day's first visit is counted over %+v, want from midnight on the 30th", window)
+	}
+
+	if _, err := Create(ctx, db, Goal{SiteID: siteID, Kind: KindPage, PagePattern: "/order/complete", DisplayName: "At six"}, time.Unix(at(30, 6, 0), 0)); err != nil {
+		t.Fatal(err)
+	}
+
+	six := rowFor(t, report(t, db, engine, ReportRequest{}), "At six")
+
+	if six.UniqueConversions != 3 || six.TotalConversions != 3 {
+		t.Errorf("conversions = %d unique, %d total, want 3 and 3", six.UniqueConversions, six.TotalConversions)
+	}
+
+	if six.ConversionRate != 75 {
+		t.Errorf("conversion rate = %v, want 75 (3 of the 30th's 4 visitors)", six.ConversionRate)
+	}
+
+	if !six.From.Equal(time.Unix(at(30, 6, 0), 0).UTC()) || !six.Partial {
+		t.Errorf("the row starts at %v partial=%v, want six o'clock and partial", six.From, six.Partial)
+	}
+}
+
+// TestAGoalCreatedAfterTheDaysFirstVisitKeepsItsWindow is the other side.
+// Visitor C was on the site at nine, so a goal created at half past ten must
+// not reach back over that visit, and its window starts at its creation.
+func TestAGoalCreatedAfterTheDaysFirstVisitKeepsItsWindow(t *testing.T) {
+	_, engine := newFixture(t)
+
+	full := Window{Start: at(29, 0, 0), End: at(31, 0, 0)}
+	late := Window{Start: at(30, 10, 30), End: full.End}
+
+	window, err := countingWindow(context.Background(), engine, ReportRequest{SiteID: siteID, Timezone: "UTC"}, late, full, time.UTC, map[Window]bool{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if window != late {
+		t.Errorf("a goal created after the day's first visit is counted over %+v, want %+v", window, late)
+	}
+}

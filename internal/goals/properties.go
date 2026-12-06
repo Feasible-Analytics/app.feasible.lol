@@ -309,7 +309,7 @@ func PropertyReport(ctx context.Context, db *sql.DB, engine *query.Engine, req P
 	if limit <= 0 {
 		limit = DefaultPropertyRows
 	}
-	result, err := engine.Run(ctx, query.Query{
+	result, err := runWhole(ctx, engine, query.Query{
 		SiteIDs: []int64{req.SiteID}, Metrics: []string{"visitors", "visits", "events"},
 		Dimensions: []string{"event:props:" + name}, Filters: req.Filters,
 		DateRange: req.DateRange, Timezone: req.Timezone, Exact: req.Exact,

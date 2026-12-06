@@ -564,23 +564,54 @@ func TestARaggedStartStillReadsTheSummary(t *testing.T) {
 	}
 }
 
-// TestARaggedStartIsRefusedWhenTheSeamWouldNeedCorrecting is the other half of
-// the same decision.
+// TestARaggedTotalIsReadFromWholeDays is the other half of the same decision.
 //
 // Without a time grouping a visitor is counted once across the whole range, so
-// one present in both the raw head and the first summary bucket would be
-// counted twice. Only the trailing seam has a correction, so this stays raw.
-func TestARaggedStartIsRefusedWhenTheSeamWouldNeedCorrecting(t *testing.T) {
+// one present in both a raw head and the first weekly bucket would be counted
+// twice. A total has no buckets to draw, so it is read from the daily summary
+// from its first day instead: no raw head, and the same read a range of a few
+// weeks gets. Twelve months almost never start on a Monday, and before this
+// every twelve-month total was a scan of a year of raw rows.
+func TestARaggedTotalIsReadFromWholeDays(t *testing.T) {
 	now := time.Date(2026, 9, 9, 15, 0, 0, 0, time.UTC)
+
+	resolved := raggedWeeklyRange(t, now)
 
 	segments := route(t, coveringRouter("UTC"), &Query{
 		SiteIDs: []int64{1}, Metrics: []string{"visitors"}, SampleRate: 1,
 		Timezone: "UTC",
-	}, raggedWeeklyRange(t, now))
+	}, resolved)
+
+	if len(segments) != 2 {
+		t.Fatalf("the router produced %s, want the daily summary and today", rollupExplain(segments))
+	}
+
+	if segments[0].Source != SourceRollup || segments[0].Grain != GrainDay || !segments[0].Range.Start.Equal(resolved.Start) {
+		t.Fatalf("the first segment is %s, want the daily summary from the range's own start", rollupExplain(segments[:1]))
+	}
+
+	if segments[1].Source != SourceRaw || !segments[1].Range.End.Equal(resolved.End) {
+		t.Fatalf("the last segment is %s, want today read raw to the range's end", rollupExplain(segments[1:]))
+	}
+}
+
+// TestATotalThatStartsMidDayStaysRaw keeps the refusal that is still needed. A
+// range that begins partway through a day has no whole day to start from, so
+// no summary can answer it.
+func TestATotalThatStartsMidDayStaysRaw(t *testing.T) {
+	now := time.Date(2026, 9, 9, 15, 0, 0, 0, time.UTC)
+
+	resolved := raggedWeeklyRange(t, now)
+	resolved.Start = resolved.Start.Add(5 * time.Hour)
+
+	segments := route(t, coveringRouter("UTC"), &Query{
+		SiteIDs: []int64{1}, Metrics: []string{"visitors"}, SampleRate: 1,
+		Timezone: "UTC",
+	}, resolved)
 
 	for _, segment := range segments {
 		if segment.Source == SourceRollup {
-			t.Fatalf("the router produced %s — a total over a ragged start cannot be assembled from buckets",
+			t.Fatalf("the router produced %s — a total that starts mid-day cannot be read from a summary",
 				rollupExplain(segments))
 		}
 	}
