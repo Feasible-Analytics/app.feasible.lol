@@ -148,10 +148,8 @@ func Report(ctx context.Context, db *sql.DB, engine *query.Engine, req ReportReq
 	// created mid-period pays for one more.
 	totals := map[Window]periodTotals{}
 
-	// Event goals are read from one breakdown by event name per window. On a
-	// busy site a filtered query per goal is a full scan of the period's raw
-	// events, while the breakdown is answered from the daily summaries, and
-	// both count the same visitors.
+	// Event goals share one breakdown by event name per window, which the daily
+	// summaries answer.
 	byName := map[Window]*nameCounts{}
 
 	// Whether nothing was recorded between a midnight and a goal's creation,
@@ -212,14 +210,9 @@ func Report(ctx context.Context, db *sql.DB, engine *query.Engine, req ReportReq
 
 // countingWindow moves the start of a goal's window back to the midnight before
 // the goal was created when nothing at all was recorded between that midnight
-// and the creation. The two windows then hold exactly the same rows, and only
-// the one starting at midnight can be read from the daily summaries; a window
-// starting mid-day is a scan of every raw row in it.
-//
-// Every automatic goal is created with its site, before the site's first
-// visit, so on a busy site this is the difference between a report that reads
-// summaries and one that scans the site's whole history and runs out of time.
-// The row still says the goal counted from its creation, which stays true.
+// and the creation. Both windows hold the same rows, and only one that starts
+// at midnight can be read from the daily summaries. The report row keeps the
+// goal's creation time as its start.
 func countingWindow(ctx context.Context, engine *query.Engine, req ReportRequest, window, full Window, loc *time.Location, quiet map[Window]bool) (Window, error) {
 	if window.Start <= full.Start {
 		return window, nil
@@ -482,10 +475,8 @@ func namesFor(ctx context.Context, engine *query.Engine, req ReportRequest, wind
 }
 
 // runWhole runs a query whose figures need every event of a visitor, and runs
-// it again exactly when the engine's automatic sample refuses it. A sample can
-// never count unique visitors, so on a site busy enough to cross the sampling
-// budget the exact answer is the only answer this report has; without the
-// retry the page shows the refusal instead of the goals.
+// it again exactly when the engine's automatic sample refuses it, since a
+// sample cannot count unique visitors.
 func runWhole(ctx context.Context, engine *query.Engine, q query.Query) (*query.Result, error) {
 	result, err := engine.Run(ctx, q)
 	if err == nil || q.Exact {
@@ -598,9 +589,8 @@ func resolveRange(ctx context.Context, db *sql.DB, engine *query.Engine, siteID 
 // “all time” starts. A site with neither answers the zero time, which the range
 // resolver turns into today rather than into 1970.
 //
-// Each table answers its own minimum, which SQLite reads off the front of the
-// site's timestamp index. A minimum over the union of both tables' rows reads
-// every row instead, which on a busy site takes longer than the request has.
+// Each table's minimum is taken on its own so SQLite reads it off the front of
+// the site's timestamp index.
 func earliestEvent(ctx context.Context, db *sql.DB, siteID int64) (time.Time, error) {
 	var earliest sql.NullInt64
 
