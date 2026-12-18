@@ -8,6 +8,8 @@
 
 # feasible.lol
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-feasible-analytics-app-feasible-lol-f8df07db/badge.svg)](https://www.tensorblock.co/mcp/servers/github-feasible-analytics-app-feasible-lol-f8df07db)
+
 Privacy-first web analytics. One Go binary. One SQLite database per account.
 
 No cookies, no consent banner, and visitor IP addresses are never written to disk. Run it
