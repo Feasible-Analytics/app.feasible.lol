@@ -720,49 +720,7 @@ func loadChunkOrphans(ctx context.Context, tx *sql.Tx, cache *SessionCache,
 func loadLegacyFoldChunk(ctx context.Context, tx *sql.Tx, cache *SessionCache, accountID int64,
 	ranges map[sessionKey]durableFoldRange, siteID int64, chunk []int64, span durableFoldRange,
 ) error {
-	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
-		SELECT
-			s.site_id, s.user_id,
-			s.id, s.started_at, s.last_seen_at, s.pageviews, s.events, s.is_bounce,
-			COALESCE(entry_page.value, ''), COALESCE(exit_page.value, ''),
-			COALESCE(entry_host.value, ''), COALESCE(exit_host.value, ''), s.entry_props,
-			COALESCE(referrer.value, ''), COALESCE(source.value, ''), COALESCE(channel.value, ''),
-			COALESCE(utm_source.value, ''), COALESCE(utm_medium.value, ''), COALESCE(utm_campaign.value, ''),
-			COALESCE(country.value, ''), COALESCE(region.value, ''), COALESCE(city.value, ''),
-			COALESCE(device.value, ''), COALESCE(screen.value, ''),
-			COALESCE(browser.value, ''), COALESCE(browser_version.value, ''),
-			COALESCE(os.value, ''), COALESCE(os_version.value, ''), COALESCE(language.value, ''),
-			(SELECT MIN(e.timestamp) FROM events e JOIN dim_event_name n ON n.id = e.name_id
-			 WHERE e.session_id = s.id AND n.value = 'pageview'),
-			(SELECT MAX(e.timestamp) FROM events e JOIN dim_event_name n ON n.id = e.name_id
-			 WHERE e.session_id = s.id AND n.value = 'pageview'),
-			EXISTS (SELECT 1 FROM events e JOIN dim_event_name n ON n.id = e.name_id
-			 WHERE e.session_id = s.id AND n.value = 'engagement')
-		FROM sessions s
-		LEFT JOIN ingest_session_state state ON state.session_id = s.id
-		LEFT JOIN dim_pathname entry_page ON entry_page.id = s.entry_page_id
-		LEFT JOIN dim_pathname exit_page ON exit_page.id = s.exit_page_id
-		LEFT JOIN dim_hostname entry_host ON entry_host.id = s.entry_hostname_id
-		LEFT JOIN dim_hostname exit_host ON exit_host.id = s.exit_hostname_id
-		LEFT JOIN dim_referrer referrer ON referrer.id = s.referrer_id
-		LEFT JOIN dim_source source ON source.id = s.source_id
-		LEFT JOIN dim_channel channel ON channel.id = s.channel_id
-		LEFT JOIN dim_utm_source utm_source ON utm_source.id = s.utm_source_id
-		LEFT JOIN dim_utm_medium utm_medium ON utm_medium.id = s.utm_medium_id
-		LEFT JOIN dim_utm_campaign utm_campaign ON utm_campaign.id = s.utm_campaign_id
-		LEFT JOIN dim_country country ON country.id = s.country_id
-		LEFT JOIN dim_region region ON region.id = s.region_id
-		LEFT JOIN dim_city city ON city.id = s.city_id
-		LEFT JOIN dim_device_type device ON device.id = s.device_type_id
-		LEFT JOIN dim_screen_size screen ON screen.id = s.screen_size_id
-		LEFT JOIN dim_browser browser ON browser.id = s.browser_id
-		LEFT JOIN dim_browser_version browser_version ON browser_version.id = s.browser_version_id
-		LEFT JOIN dim_os os ON os.id = s.os_id
-		LEFT JOIN dim_os_version os_version ON os_version.id = s.os_version_id
-		LEFT JOIN dim_language language ON language.id = s.language_id
-		WHERE state.session_id IS NULL AND s.site_id = ? AND s.user_id IN (%s)
-		  AND s.started_at <= ? AND s.last_seen_at >= ?
-		ORDER BY s.user_id, s.started_at`, placeholders(len(chunk))),
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf(selectVisitorLegacySessions, placeholders(len(chunk))),
 		chunkArgs(siteID, chunk, span.last+sessionTimeoutSeconds, span.first-sessionTimeoutSeconds)...)
 	if err != nil {
 		return fmt.Errorf("write batch: read legacy sessions: %w", err)
@@ -846,7 +804,7 @@ func loadLegacyFoldChunk(ctx context.Context, tx *sql.Tx, cache *SessionCache, a
 // the sessions table, and a parked ping is a drop with a reason.
 const foldStateRetention = 48 * time.Hour
 
-// The five statements that read and prune the fold-state tables.
+// The statements that read and prune fold state.
 //
 // They are constants rather than string literals at the call sites so that a
 // test can plan the statement the writer actually issues. A plan assertion over
@@ -883,6 +841,53 @@ const (
 		WHERE site_id = ? AND user_id IN (%s)
 		  AND timestamp BETWEEN ? AND ?
 		ORDER BY user_id, timestamp`
+
+	// The index is named because the planner otherwise picks sessions_range: the
+	// account databases carry no statistics, and started_at has no lower bound
+	// here, so that choice reads the site's whole history on every batch.
+	selectVisitorLegacySessions = `
+		SELECT
+			s.site_id, s.user_id,
+			s.id, s.started_at, s.last_seen_at, s.pageviews, s.events, s.is_bounce,
+			COALESCE(entry_page.value, ''), COALESCE(exit_page.value, ''),
+			COALESCE(entry_host.value, ''), COALESCE(exit_host.value, ''), s.entry_props,
+			COALESCE(referrer.value, ''), COALESCE(source.value, ''), COALESCE(channel.value, ''),
+			COALESCE(utm_source.value, ''), COALESCE(utm_medium.value, ''), COALESCE(utm_campaign.value, ''),
+			COALESCE(country.value, ''), COALESCE(region.value, ''), COALESCE(city.value, ''),
+			COALESCE(device.value, ''), COALESCE(screen.value, ''),
+			COALESCE(browser.value, ''), COALESCE(browser_version.value, ''),
+			COALESCE(os.value, ''), COALESCE(os_version.value, ''), COALESCE(language.value, ''),
+			(SELECT MIN(e.timestamp) FROM events e JOIN dim_event_name n ON n.id = e.name_id
+			 WHERE e.session_id = s.id AND n.value = 'pageview'),
+			(SELECT MAX(e.timestamp) FROM events e JOIN dim_event_name n ON n.id = e.name_id
+			 WHERE e.session_id = s.id AND n.value = 'pageview'),
+			EXISTS (SELECT 1 FROM events e JOIN dim_event_name n ON n.id = e.name_id
+			 WHERE e.session_id = s.id AND n.value = 'engagement')
+		FROM sessions s INDEXED BY sessions_visitor
+		LEFT JOIN ingest_session_state state ON state.session_id = s.id
+		LEFT JOIN dim_pathname entry_page ON entry_page.id = s.entry_page_id
+		LEFT JOIN dim_pathname exit_page ON exit_page.id = s.exit_page_id
+		LEFT JOIN dim_hostname entry_host ON entry_host.id = s.entry_hostname_id
+		LEFT JOIN dim_hostname exit_host ON exit_host.id = s.exit_hostname_id
+		LEFT JOIN dim_referrer referrer ON referrer.id = s.referrer_id
+		LEFT JOIN dim_source source ON source.id = s.source_id
+		LEFT JOIN dim_channel channel ON channel.id = s.channel_id
+		LEFT JOIN dim_utm_source utm_source ON utm_source.id = s.utm_source_id
+		LEFT JOIN dim_utm_medium utm_medium ON utm_medium.id = s.utm_medium_id
+		LEFT JOIN dim_utm_campaign utm_campaign ON utm_campaign.id = s.utm_campaign_id
+		LEFT JOIN dim_country country ON country.id = s.country_id
+		LEFT JOIN dim_region region ON region.id = s.region_id
+		LEFT JOIN dim_city city ON city.id = s.city_id
+		LEFT JOIN dim_device_type device ON device.id = s.device_type_id
+		LEFT JOIN dim_screen_size screen ON screen.id = s.screen_size_id
+		LEFT JOIN dim_browser browser ON browser.id = s.browser_id
+		LEFT JOIN dim_browser_version browser_version ON browser_version.id = s.browser_version_id
+		LEFT JOIN dim_os os ON os.id = s.os_id
+		LEFT JOIN dim_os_version os_version ON os_version.id = s.os_version_id
+		LEFT JOIN dim_language language ON language.id = s.language_id
+		WHERE state.session_id IS NULL AND s.site_id = ? AND s.user_id IN (%s)
+		  AND s.started_at <= ? AND s.last_seen_at >= ?
+		ORDER BY s.user_id, s.started_at`
 )
 
 // pruneFoldState removes fold state past the retention window for the sites in

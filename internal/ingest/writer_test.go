@@ -1454,9 +1454,9 @@ func TestThePruneSeeksTheRowsItDeletes(t *testing.T) {
 // about a chunk of visitors, and the indexes added for the prune must not have
 // made SQLite prefer one of them for that.
 //
-// The statements are rendered with one visitor in the list, which is the shape
-// the planner is being asked about; a longer list changes how many times the
-// index is seeked, not which index.
+// The state and orphan reads are rendered with one visitor, because a longer
+// list only changes how many times the index is seeked. The legacy read is also
+// planned at a full chunk, where a wide list could make a range scan look cheaper.
 func TestTheVisitorReadsKeepTheirOwnIndex(t *testing.T) {
 	db := planDatabase(t)
 	ctx := context.Background()
@@ -1474,6 +1474,16 @@ func TestTheVisitorReadsKeepTheirOwnIndex(t *testing.T) {
 			fmt.Sprintf(selectVisitorOrphans, placeholders(1)),
 			"SEARCH ingest_orphan_engagements USING INDEX ingest_orphan_engagements_visitor " +
 				"(site_id=? AND user_id=? AND timestamp>? AND timestamp<?)",
+		},
+		"hydrating one visitor's legacy sessions": {
+			fmt.Sprintf(selectVisitorLegacySessions, placeholders(1)),
+			"SEARCH s USING INDEX sessions_visitor " +
+				"(site_id=? AND user_id=? AND last_seen_at>?)",
+		},
+		"hydrating a full chunk's legacy sessions": {
+			fmt.Sprintf(selectVisitorLegacySessions, placeholders(foldChunk)),
+			"SEARCH s USING INDEX sessions_visitor " +
+				"(site_id=? AND user_id=? AND last_seen_at>?)",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
