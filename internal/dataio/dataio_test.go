@@ -349,14 +349,44 @@ func TestUnsafeZIPArchivesAreRejected(t *testing.T) {
 
 	t.Run("extreme expansion", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "expansion.zip")
-		writeArchive(t, path, map[string]string{
-			"imported_visitors_20260828_20260828.csv": strings.Repeat("0", 4<<20),
-		})
+		writeExpandingArchive(t, path, "imported_visitors_20260828_20260828.csv")
 
 		if _, err := ClassifyUpload(path); err == nil || !strings.Contains(err.Error(), "unsafe archive") {
 			t.Fatalf("expanding archive error = %v", err)
 		}
 	})
+}
+
+// writeExpandingArchive writes a ZIP whose one entry declares an expansion just
+// past the limit. The sizes are declared rather than produced by compressing
+// real data, because the ratio a compressor reaches depends on the Go version.
+func writeExpandingArchive(t *testing.T, path, name string) {
+	t.Helper()
+
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+
+	const compressed = 1024
+
+	archive := zip.NewWriter(file)
+	entry, err := archive.CreateRaw(&zip.FileHeader{
+		Name:               name,
+		Method:             zip.Deflate,
+		CompressedSize64:   compressed,
+		UncompressedSize64: compressed * (MaxArchiveCompressionRatio + 1),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write(make([]byte, compressed)); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestFailedImportRemovesPartialRows ensures a bad later CSV cannot leave the
