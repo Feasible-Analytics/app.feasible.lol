@@ -287,6 +287,8 @@ func DeviceLabel(userAgent string) string {
 	browser := "Unknown browser"
 
 	switch {
+	case strings.HasPrefix(userAgent, AppUserAgentPrefix):
+		browser = "Feasible app"
 	case strings.Contains(userAgent, "Edg/"):
 		browser = "Edge"
 	case strings.Contains(userAgent, "OPR/"), strings.Contains(userAgent, "Opera"):

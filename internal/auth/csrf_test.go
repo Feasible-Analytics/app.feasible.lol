@@ -145,3 +145,26 @@ func TestCSRFTokenIsStableAcrossRenders(t *testing.T) {
 		t.Error("a request with no cookie should get a new token")
 	}
 }
+
+// TestCSRFPassesAnAppTokenAndNothingElse checks who is excused the form token.
+// An app's token is in a header no other site can make a browser send; any
+// other bearer token says nothing about where the request came from.
+func TestCSRFPassesAnAppTokenAndNothingElse(t *testing.T) {
+	h := newCSRFHandler(t)
+
+	app := httptest.NewRequest(http.MethodPost, "/folders", nil)
+	app.Header.Set("Authorization", "Bearer "+AppTokenPrefix+"a-session-token")
+
+	if !h.CheckFormToken(httptest.NewRecorder(), app) {
+		t.Error("a request carrying an app token should not need a form token")
+	}
+
+	foreign := httptest.NewRequest(http.MethodPost, "/folders", nil)
+	foreign.Header.Set("Authorization", "Bearer somebody-elses-token")
+
+	recorder := httptest.NewRecorder()
+
+	if h.CheckFormToken(recorder, foreign) || recorder.Code != http.StatusForbidden {
+		t.Errorf("a bearer token that is not ours must still need a form token, got %d", recorder.Code)
+	}
+}

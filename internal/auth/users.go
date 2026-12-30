@@ -400,6 +400,55 @@ func (s *Store) TeamForUser(ctx context.Context, userID int64) (*Team, error) {
 	return &t, nil
 }
 
+// Membership is one team a person belongs to and the role they hold in it.
+type Membership struct {
+	Team Team
+	Role string
+}
+
+// MembershipsForUser returns every team a person belongs to, their own first.
+// The order matches TeamForUser's, so the first entry is the team the rest of
+// this package treats as theirs.
+func (s *Store) MembershipsForUser(ctx context.Context, userID int64) (memberships []Membership, err error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT teams.id, teams.name, teams.trial_ends_at, teams.accept_traffic_until,
+		       teams.require_2fa, teams.created_at, teams.updated_at, team_memberships.role
+		FROM teams
+		JOIN team_memberships ON team_memberships.team_id = teams.id
+		WHERE team_memberships.user_id = ?
+		ORDER BY CASE team_memberships.role WHEN 'owner' THEN 0 ELSE 1 END, teams.id
+	`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("auth: list memberships: %w", err)
+	}
+	defer closeSQLRows(rows, &err, "list memberships")
+
+	for rows.Next() {
+		var (
+			membership Membership
+			trialEnds  sql.NullInt64
+			acceptTill sql.NullInt64
+		)
+
+		if err := rows.Scan(&membership.Team.ID, &membership.Team.Name, &trialEnds, &acceptTill,
+			&membership.Team.Require2FA, &membership.Team.CreatedAt, &membership.Team.UpdatedAt,
+			&membership.Role); err != nil {
+			return nil, fmt.Errorf("auth: list memberships: %w", err)
+		}
+
+		membership.Team.TrialEndsAt = nullInt64(trialEnds)
+		membership.Team.AcceptTrafficUntil = nullInt64(acceptTill)
+
+		memberships = append(memberships, membership)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("auth: list memberships: %w", err)
+	}
+
+	return memberships, nil
+}
+
 // BillingTeamForUser returns an account on which the user may view or change
 // billing. A requested id is honored only through the membership row; zero
 // selects the user's preferred owner, admin, or billing membership.

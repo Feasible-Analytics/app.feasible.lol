@@ -211,10 +211,24 @@ func (h *Handler) sendVerification(r *http.Request, user *User, next string) {
 	}
 }
 
-// startSession creates the session row and sets the cookie. Every successful
-// sign-in path goes through it so that the cookie's attributes — and in
-// particular the absence of a Domain — are decided in exactly one place.
+// startSession signs a browser in: it opens the session and sets the cookie.
+// Every browser sign-in path goes through it so that the cookie's attributes —
+// and in particular the absence of a Domain — are decided in exactly one place.
 func (h *Handler) startSession(w http.ResponseWriter, r *http.Request, user *User) {
+	token, _, err := h.openSession(r, user)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+
+	SetSessionCookie(w, token, h.BaseURL)
+}
+
+// openSession creates the session row and does everything a new sign-in owes
+// the account, and returns the token for the caller to deliver. The browser
+// gets it in a cookie and the app gets it in a response body, and neither may
+// skip the new-device email.
+func (h *Handler) openSession(r *http.Request, user *User) (string, *Session, error) {
 	label := DeviceLabel(r.UserAgent())
 
 	seen, err := h.Store.HasSeenDevice(r.Context(), user.ID, label)
@@ -224,11 +238,8 @@ func (h *Handler) startSession(w http.ResponseWriter, r *http.Request, user *Use
 
 	token, session, err := h.Store.CreateSession(r.Context(), user.ID, label)
 	if err != nil {
-		h.fail(w, r, err)
-		return
+		return "", nil, err
 	}
-
-	SetSessionCookie(w, token, h.BaseURL)
 
 	h.Log.Info("signed in", "user", user.ID, "session", session.ID, "device", label)
 
@@ -252,6 +263,8 @@ func (h *Handler) startSession(w http.ResponseWriter, r *http.Request, user *Use
 			h.Log.Warn("could not send the new-device email", "user", user.ID, "error", err)
 		}
 	}
+
+	return token, session, nil
 }
 
 // showLogin renders the sign-in form.
@@ -797,13 +810,20 @@ func resetErrorMessage(locale string, err error) string {
 	}
 }
 
-// setPendingTwoFactor writes the half-finished sign-in cookie.
-func (h *Handler) setPendingTwoFactor(w http.ResponseWriter, userID int64, next string) {
+// pendingTwoFactorValue signs the proof that a password was just accepted for
+// this person. The browser keeps it in a cookie and the app keeps it in memory;
+// either hands it back with the code.
+func (h *Handler) pendingTwoFactorValue(userID int64, next string) string {
 	payload := fmt.Sprintf("%d|%d|%s", userID, h.Store.Now().Add(TwoFactorPendingWindow).Unix(), next)
 
+	return h.Sealer.SignedValue(payload)
+}
+
+// setPendingTwoFactor writes the half-finished sign-in cookie.
+func (h *Handler) setPendingTwoFactor(w http.ResponseWriter, userID int64, next string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     pendingTwoFactorCookie,
-		Value:    h.Sealer.SignedValue(payload),
+		Value:    h.pendingTwoFactorValue(userID, next),
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   strings.HasPrefix(h.BaseURL, "https://"),
@@ -820,7 +840,13 @@ func (h *Handler) readPendingTwoFactor(r *http.Request) (userID int64, next stri
 		return 0, "", false
 	}
 
-	value, ok := h.Sealer.VerifySignedValue(cookie.Value)
+	return h.parsePendingTwoFactor(cookie.Value)
+}
+
+// parsePendingTwoFactor checks a half-finished sign-in's signature and its
+// deadline, and names the person it is for.
+func (h *Handler) parsePendingTwoFactor(signed string) (userID int64, next string, ok bool) {
+	value, ok := h.Sealer.VerifySignedValue(signed)
 	if !ok {
 		return 0, "", false
 	}

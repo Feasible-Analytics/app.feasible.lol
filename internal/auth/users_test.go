@@ -227,3 +227,52 @@ func TestTimeFormatRoundTrips(t *testing.T) {
 		})
 	}
 }
+
+// TestMembershipsForUserPutsTheirOwnTeamFirst checks the order the app relies
+// on: the team a person owns leads, whatever order the rows were written in.
+func TestMembershipsForUserPutsTheirOwnTeamFirst(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := context.Background()
+
+	_, joined, err := s.CreateUser(ctx, "boss@example.com", "Boss", "", "")
+	if err != nil {
+		t.Fatalf("create the first team: %v", err)
+	}
+
+	user, own, err := s.CreateUser(ctx, "person@example.com", "Person", "", "")
+	if err != nil {
+		t.Fatalf("create the person: %v", err)
+	}
+
+	if _, err := s.DB().ExecContext(ctx, `
+		INSERT INTO team_memberships (team_id, user_id, role, created_at) VALUES (?, ?, 'admin', ?)
+	`, joined.ID, user.ID, s.Now().Unix()); err != nil {
+		t.Fatalf("join the first team: %v", err)
+	}
+
+	memberships, err := s.MembershipsForUser(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("list memberships: %v", err)
+	}
+
+	if len(memberships) != 2 {
+		t.Fatalf("expected both teams, got %d", len(memberships))
+	}
+
+	if memberships[0].Team.ID != own.ID || memberships[0].Role != "owner" {
+		t.Errorf("the person's own team should lead, got team %d as %q", memberships[0].Team.ID, memberships[0].Role)
+	}
+
+	if memberships[1].Team.ID != joined.ID || memberships[1].Role != "admin" {
+		t.Errorf("the joined team should follow, got team %d as %q", memberships[1].Team.ID, memberships[1].Role)
+	}
+
+	if memberships[0].Team.TrialEndsAt == 0 {
+		t.Error("a membership should carry its team's trial deadline")
+	}
+
+	none, err := s.MembershipsForUser(ctx, user.ID+1000)
+	if err != nil || len(none) != 0 {
+		t.Errorf("somebody in no team should get an empty list, got %d (%v)", len(none), err)
+	}
+}
