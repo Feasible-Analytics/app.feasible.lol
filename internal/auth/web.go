@@ -647,6 +647,8 @@ func (h *Handler) routes() *http.ServeMux {
 	mux.HandleFunc("GET /settings/team", h.require(h.showTeamSettings))
 	mux.HandleFunc("POST /settings/team", h.require(h.doTeamSettings))
 
+	h.appRoutes(mux)
+
 	return mux
 }
 
@@ -662,16 +664,26 @@ func (h *Handler) handleRoot(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusFound)
 }
 
-// currentUser resolves the session cookie. It returns three values rather than
-// an error because "not signed in" is the ordinary case on half these routes
-// and is not a failure.
+// currentUser resolves the session a request carries: the app token in the
+// Authorization header, or else the browser's cookie. It returns three values
+// rather than an error because "not signed in" is the ordinary case on half
+// these routes and is not a failure.
+//
+// A request that presents an app token is judged on that token alone. Falling
+// back to the cookie would let a page in a browser pair somebody's cookie with
+// a header of its own, and CheckFormToken waves app requests through.
 func (h *Handler) currentUser(r *http.Request) (*User, *Session, bool) {
-	cookie, err := r.Cookie(SessionCookieName)
-	if err != nil {
-		return nil, nil, false
+	token, app := appToken(r)
+	if !app {
+		cookie, err := r.Cookie(SessionCookieName)
+		if err != nil {
+			return nil, nil, false
+		}
+
+		token = cookie.Value
 	}
 
-	session, err := h.Store.SessionByToken(r.Context(), cookie.Value)
+	session, err := h.Store.SessionByToken(r.Context(), token)
 	if err != nil {
 		return nil, nil, false
 	}

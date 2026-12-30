@@ -83,7 +83,16 @@ func (h *Handler) issueCSRF(w http.ResponseWriter, token string) {
 // false and writes the response itself, so a handler's first line can be a
 // plain guard clause, and it is exported so the settings screens served from
 // another package share one CSRF boundary with the ones served from here.
+//
+// A request carrying an app token passes without one. The token is in a header
+// a browser will not attach on another site's behalf, so there is no borrowed
+// credential for a second token to guard, and a native app has no page to read
+// one from.
 func (h *Handler) CheckFormToken(w http.ResponseWriter, r *http.Request) bool {
+	if _, app := appToken(r); app {
+		return true
+	}
+
 	cookie, err := r.Cookie(csrfCookieName)
 	if err != nil {
 		h.Log.Warn("form submitted with no csrf cookie", "path", requestLogPath(r))

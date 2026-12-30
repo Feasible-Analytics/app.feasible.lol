@@ -17,12 +17,13 @@ import (
 	"github.com/Feasible-Analytics/app.feasible.lol/internal/slack"
 )
 
-// SignupMethodPassword and SignupMethodGoogle name the two ways an account can
-// come into existence. They are on the notice because the two funnels convert
-// differently and the difference is invisible once the account exists.
+// SignupMethodPassword, SignupMethodGoogle and SignupMethodApp name the ways an
+// account can come into existence. They are on the notice because the funnels
+// convert differently and the difference is invisible once the account exists.
 const (
 	SignupMethodPassword = "password"
 	SignupMethodGoogle   = "google"
+	SignupMethodApp      = "app"
 )
 
 // announceSignup posts a new account to Slack and records it in PostHog.
